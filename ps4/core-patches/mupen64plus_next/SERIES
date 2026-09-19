@@ -1,0 +1,57 @@
+# Patch series for mupen64plus_next - THE FRONTEND'S OWN, not the platform's
+#
+# ⚠ THIS IS THE SECOND OF TWO TREES, AND IT IS APPLIED AFTER THE KIT'S.
+# orbis-porting-kit/patches/libretro/mupen64plus_next carries what any consumer of this core on this
+# console would need - today, executable memory for the recompiler and for the RSP jit. This tree
+# carries what RetroArch decided. ps4/build-cores.sh applies the kit's tree first and this one second,
+# and --patches replaces the kit's tree only.
+#
+# Same format as the kit's registry (scripts/orbis-patch.sh reads it there): `key: value`, one
+# `patch:` block per file in file-name order, `upstream-status` of local / sent <url> / merged <sha>.
+# The numbers are the ones these patches had in the single tree, so a bisect across the split still
+# finds them, and the gaps are where 0001 and 0003 stayed behind in the kit.
+#
+# These six arrived here on 2026-09-19 because their own exit-why, written when the registry was
+# built, says what they are: a renderer choice, frame instrumentation, a performance decision and
+# three reports about this GL stack. A patch that decides what the product does is the product's.
+#
+# ⚠ THIS SERIES IS SEQUENTIAL AND 0008 PROVES IT. Measured 2026-09-19 against a fresh shallow clone
+# of develop (6752836): `git apply --check` on 0002, 0004, 0005, 0006 and 0007 each passes on the
+# pristine tree, and 0008 FAILS on it - "patch failed: custom/GLideN64/mupenplus/Config_mupenplus.cpp:231"
+# and "patch failed: GLideN64/src/FrameBuffer.cpp:1028" - because 0007 and 0006 have edited both files
+# first. Applied in file-name order after the kit's two, all eight apply: 8/8. So a checker that dry-runs
+# each patch against the pristine ref will report a false failure here; apply as you go, which is what
+# scripts/orbis-patch.sh does in the kit and what build-cores.sh does for real.
+#
+# ⚠ 0006, 0007 and 0008 are reports about mesa-ps4, carried as a core patch only because a core is
+# where the behaviour was noticed. They belong beside mesa-ps4's known issues, and they stay here
+# until that driver answers.
+
+source-of-truth: libretro-super recipes/linux/cores-linux-x64-generic at bc2b5463
+upstream: https://github.com/libretro/mupen64plus-libretro-nx.git
+ref: develop
+
+patch: 0002-orbis-renderer-selection-and-recompiler-guard.patch
+  exit: none
+  exit-why: libretro.c and core options - renderer selection, a product decision
+  upstream-status: local
+patch: 0004-orbis-measure-where-the-frame-goes.patch
+  exit: none
+  exit-why: frame instrumentation across five files
+  upstream-status: local
+patch: 0005-orbis-process-rdp-commands-inline.patch
+  exit: none
+  exit-why: rdp_device.cpp - processes RDP commands inline, a performance decision
+  upstream-status: local
+patch: 0006-orbis-report-what-the-depth-attachment-decided.patch
+  exit: none
+  exit-why: GLideN64 reports what the depth attachment decided
+  upstream-status: local
+patch: 0007-orbis-refuse-the-fragment-depth-write-option.patch
+  exit: none
+  exit-why: refuses an option this GL cannot honour
+  upstream-status: local
+patch: 0008-orbis-take-the-depth-width-test-desktop-gl-takes.patch
+  exit: none
+  exit-why: takes the depth test desktop GL takes
+  upstream-status: local

@@ -1,0 +1,24 @@
+# Patch series for melondsds - THE FRONTEND'S OWN, not the platform's
+#
+# ⚠ THIS IS THE SECOND OF TWO TREES, AND IT IS APPLIED AFTER THE KIT'S.
+# orbis-porting-kit/patches/libretro/melondsds carries what this console needs of this core: an
+# overlay header and a TLS initialiser, the absent POSIX semaphores, and the JIT without fastmem.
+# This tree carries the one patch that is about RetroArch's link. ps4/build-cores.sh applies the
+# kit's tree first and this one second, and --patches replaces the kit's tree only.
+#
+# ⚠ THE KIT'S TREE FOR THIS CORE CANNOT BE APPLIED BY A SHELL HARNESS ALONE. melonDS-DS pulls its
+# dependencies with FetchContent, so the trees the kit's 0004 patches do not exist until cmake has
+# run; that one goes in through cmake/OrbisPatch.cmake. This tree's single patch touches a file that
+# is in the clone, so the shell loop reaches it.
+#
+# The number is the one this patch had in the single tree, so a bisect across the split still finds
+# it; 0002, 0003 and 0004 stayed behind in the kit.
+
+source-of-truth: libretro-super recipes/linux/cores-linux-x64-generic at bc2b5463
+upstream: https://github.com/JesseTG/melonds-ds.git
+ref: main
+
+patch: 0001-orbis-the-libretro-common-files-this-link-can-use.patch
+  exit: none
+  exit-why: cmake/libretro-common.cmake - which of the frontend objects this link may use
+  upstream-status: local

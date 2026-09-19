@@ -6,7 +6,8 @@
 #   --recipe <file>   a libretro-super recipe (recipes/linux/cores-linux-x64-generic)
 #   --work <dir>      clones, logs and intermediates      (default ~/.cache/ps4-cores)
 #   --out <dir>       .prx and .info go here              (default <work>/out, see --gl)
-#   --patches <dir>   per-core patch tree                 (default ps4/core-patches)
+#   --patches <dir>   the KIT's per-core patch tree      (default $ORBIS_KIT_DIR/patches/libretro)
+#                     ps4/core-patches, the frontend's own, is always applied after it
 #   --all             every GENERIC core in the recipe
 #   --list            print what the recipe offers, and exit
 #   --update          fetch and reset to the recipe's branch before building
@@ -142,15 +143,31 @@ export CREATE_FSELF
 
 
 WORK="${HOME}/.cache/ps4-cores"; OUT=""; RECIPE=""
-# ⚠ THE PATCH REGISTRY LIVES IN THE KIT SINCE 2026-09-19, and the fallback is what makes a pinned
-# older kit still work. The registry moved for two reasons neither of which is tidiness: it has to
-# serve software that is not a libretro core, and it needs an apply step reachable from CMake -
-# core-patches/melondsds/0004 patches trees that FetchContent creates during configure, which this
-# script cannot reach at all. See orbis-porting-kit/patches/README.md.
+# ⚠ TWO PATCH TREES, AND THE ORDER BETWEEN THEM IS PART OF THE BUILD.
 #
-# --patches still overrides both, and ORBIS_KIT_DIR is already exported by orbis-env.sh above.
-PATCHES="$HERE/core-patches"
+# The platform's registry lives in the kit since 2026-09-19. It moved for two reasons neither of
+# which is tidiness: it has to serve software that is not a libretro core, and it needs an apply step
+# reachable from CMake - melondsds/0004 patches trees that FetchContent creates during configure,
+# which this script cannot reach at all. See orbis-porting-kit/patches/README.md.
+#
+# The frontend's own tree came back here on 2026-09-19, seven patches over two cores, because their
+# own exit-why field said what they were: renderer selection, frame instrumentation, a performance
+# trade, three reports about this GL stack, and which of this frontend's objects a core's link may
+# use. None of those is a fact about the console, so none of them is the kit's. See
+# ps4/core-patches/README.md and ps4-mesa-docs/docs/PLAN-kit-boundary-20260919.md §2.2.
+#
+# KIT FIRST, FRONTEND SECOND, always. The platform's lines come before the product's because that is
+# the dependency: 0002 here edits libretro_core_options.h, which 0007 here edits again, and both of
+# them are downstream of nothing in the kit's tree. Reversing the trees would also mean a pinned
+# older kit changed what the frontend's patches apply on top of.
+#
+# --patches replaces the KIT's tree only. The frontend's patches are part of the frontend and are not
+# something a caller opts out of by pointing the registry somewhere else. ORBIS_KIT_DIR is already
+# exported by orbis-env.sh above; with no kit in sight the kit's tree is simply empty, which is
+# honest - it is the frontend's own patches that this checkout can promise.
+PATCHES=""
 [[ -n "${ORBIS_KIT_DIR:-}" && -d "$ORBIS_KIT_DIR/patches/libretro" ]] && PATCHES="$ORBIS_KIT_DIR/patches/libretro"
+LOCAL_PATCHES="$HERE/core-patches"
 # ⚠ nproc IS A GNU COREUTILS TOOL AND macOS DOES NOT HAVE IT. This said `$(nproc)` and printed
 # "nproc: command not found" before doing anything else - the same shape as the stat/getconf fixes
 # the rest of this organisation already carries. ORBIS_JOBS comes from orbis-env.sh when it was
@@ -1212,17 +1229,26 @@ for core in "${CORES[@]}"; do
     # git apply from the clone root then finds the file by path, which is all it needs.
     git -C "$src" submodule foreach -q --recursive \
         'git reset -q --hard 2>/dev/null; git clean -qfd 2>/dev/null' 2>/dev/null || true
-    if [[ -d "$PATCHES/$core" ]]; then
-      for p in "$PATCHES/$core"/*.patch; do
+    # ⚠ BOTH TREES, IN THIS ORDER: the kit's registry, then this frontend's own. See the block
+    # beside PATCHES above for why the order is fixed. A tree that is empty or absent is skipped, and
+    # if --patches happens to name this frontend's own tree it is applied once, not twice - the
+    # second pass would fail on an already-applied hunk and read as a broken patch.
+    ptree_seen=""
+    for ptree in "$PATCHES" "$LOCAL_PATCHES"; do
+      [[ -n "$ptree" && -d "$ptree/$core" ]] || continue
+      ptree_real="$(cd "$ptree" && pwd -P)"
+      case " $ptree_seen " in *" $ptree_real "*) continue ;; esac
+      ptree_seen="$ptree_seen $ptree_real"
+      for p in "$ptree/$core"/*.patch; do
         [[ -e "$p" ]] || continue
         if git -C "$src" apply --whitespace=nowarn "$p" 2>>"$WORK/$core.patch"; then
           npatch=$((npatch+1))
         else
           report "$core" PATCH - "$(git -C "$src" rev-parse --short HEAD)" "$(basename "$p") would not apply"
-          npatch=-1; break
+          npatch=-1; break 2
         fi
       done
-    fi
+    done
   fi
   [[ $npatch -lt 0 ]] && continue
   commit="$(git -C "$src" rev-parse --short HEAD 2>/dev/null || echo unknown)"
