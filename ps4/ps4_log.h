@@ -49,9 +49,12 @@
  *
  * ⚠ NOT EVERY PS4 LINE COMES THROUGH HERE, AND THAT IS DELIBERATE. ps4/orbis_report.h is a
  * separate, klog-first channel for code linked into CORES, where log_cb is NULL until after
- * global constructors and stderr goes nowhere - ps4/orbis_exec_mem.c is its main caller, six
- * lines per core load. Those lines are klog-ONLY, so a reader watching the netlog alone will
- * not see them. That is a property of the reader's setup, not a leak in this sink.
+ * global constructors and stderr goes nowhere - ps4/orbis_abort_report.c and ps4/orbis_profile.c
+ * are what is left of its callers here. The executable-memory lines that used to be its main
+ * traffic now come out of orbis-compat's orbis_jit through the overlay's own orbis_report, tagged
+ * "jit" rather than "exec_mem", and they are quiet after the first arena. Those lines are
+ * klog-ONLY, so a reader watching the netlog alone will not see them. That is a property of the
+ * reader's setup, not a leak in this sink.
  */
 
 #ifndef PS4_LOG_H__

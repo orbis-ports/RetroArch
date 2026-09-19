@@ -541,13 +541,20 @@ fi
 
 # ⚠ AN ARCHIVE, AND FOR THE OPPOSITE REASON TO THE ONE ABOVE. The weak stubs must be present
 # unconditionally; these must NOT be. orbis_gl_forward.c defines a hundred and forty-two GL and EGL
-# entry points and orbis_exec_mem.c defines three, and a core that references neither has no
+# entry points and orbis_exec_mem.c defines four, and a core that references neither has no
 # business carrying them. Archive members are pulled only for symbols still undefined, so each core
 # takes exactly what it asked for and nothing else.
 #
 # The extraction works here where it failed for the weak stubs because these references are STRONG:
 # glsm calls glBindFramebuffer because it means to. See ps4/orbis_gl_forward.c, which forwards to
-# the frontend's context rather than answering itself, and ps4/orbis_exec_mem.c.
+# the frontend's context rather than answering itself.
+#
+# ⚠ orbis_exec_mem.c IS DOWN TO FORWARDS AND IS WAITING TO BE DELETED. Every executable-memory
+# caller in the kit's patch registry moved to orbis-compat's <orbis_jit.h> on 2026-09-19 and gets
+# orbis_jit_* from -lorbis-compat below, needing nothing from this archive. Two callers outside that
+# registry still spell the old names - ps4/core-patches/mupen64plus_next/0002 and Panda3DS's
+# shader_rec_emitter_x64.cpp, which arrives through trident - so the four forwards stay until those
+# two say orbis_jit_* instead. That file's header carries the same note.
 #
 # ⚠ AND ITS POSITION ON THE LINK LINE IS LEAD, NOT DECORATION. orbis_abort_report.c does not add a
 # missing symbol - it REPLACES two the toolchain has, abort_message from libc++.a and __assert_fail
