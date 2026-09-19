@@ -113,6 +113,16 @@ done
   echo "to this repository, or set ORBIS_KIT_DIR" >&2
   exit 1
 }
+# ⚠ BOTH PATHS ARE MADE ABSOLUTE HERE, AND WITHOUT THIS EVERY CORE REPORTS A FAILED PATCH. The
+# sibling-directory candidates above are relative - "$(dirname "${BASH_SOURCE[0]}")/../../..." - so
+# invoked as ./ps4/build-cores.sh with neither variable set, ORBIS_KIT_DIR ends up as
+# ./ps4/../../orbis-porting-kit. That reads fine from here and is nonsense from anywhere else: the
+# patch step runs `git -C "$src" apply "$PATCHES/NNNN.patch"`, git resolves the patch relative to
+# $src, and the harness reports "can't open patch './ps4/../../...'" for every core in the sweep -
+# a whole run of red PATCH verdicts pointing at the patches instead of at the path. It does not
+# reproduce with the variables exported, which is how CI and every local run so far missed it.
+ORBIS_COMPAT_DIR="$(cd "$ORBIS_COMPAT_DIR" && pwd -P)"
+ORBIS_KIT_DIR="$(cd "$ORBIS_KIT_DIR" && pwd -P)"
 export ORBIS_COMPAT_DIR ORBIS_KIT_DIR
 
 # The linker script moved to the kit with the rest of cmake/ on 2026-09-18; the overlay is the
