@@ -7,8 +7,8 @@ index 7665666..c9d9d5d 100644
  extern struct device g_dev;
  extern unsigned int r4300_emumode;
 +#ifdef __ORBIS__
-+/* RetroArch/ps4/orbis_exec_mem.c - see the guard beside the cpucore option. */
-+int orbis_exec_mem_promote(void *addr, size_t len);
++/* orbis-compat's shared arena. RetroArch/ps4/orbis_exec_mem.c forwards onto it. */
++#include <orbis_jit.h>
 +/* RetroArch/ps4/orbis_gl_forward.c - fills the GLES thunk table. */
 +int orbis_gl_resolve(void);
 +#endif
@@ -89,7 +89,7 @@ index 7665666..c9d9d5d 100644
 +        * writing correct code into pages it cannot jump to, which does not fail, it crashes.
 +        * The call is idempotent and caches its answer, so the later one costs nothing. */
 +       if (r4300_emumode == EMUMODE_DYNAREC &&
-+           !orbis_exec_mem_promote(g_dev.r4300.extra_memory, 33554432))
++           !orbis_jit_protect(g_dev.r4300.extra_memory, 33554432))
 +       {
 +          r4300_emumode = EMUMODE_INTERPRETER;
 +          if (log_cb)
