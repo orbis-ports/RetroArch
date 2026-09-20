@@ -154,13 +154,46 @@ static void set_dl_err(void)
  * from, both read out of the module rather than lent by the kernel - and dylib_close ASKS THE
  * KERNEL whether that image survived the unload. See dylib_orbis_image_resident(). */
 #define DYLIB_ORBIS_PATH_MAX 256
+#define DYLIB_ORBIS_MAX_OPEN   4
 static struct
 {
    int32_t  mod;
+   int32_t  mods[DYLIB_ORBIS_MAX_OPEN];  /* every handle currently open on this image */
+   unsigned open;                        /* how many of them there are */
    void    *init_array;
    char     path[DYLIB_ORBIS_PATH_MAX];
 } dylib_orbis_ctors_done[16];
 static unsigned dylib_orbis_n_done;
+
+/* ⚠ THE RULE IS "ZERO TO ONE", AND RESIDENCY IS NOT THE QUESTION AFTER ALL. Constructors run when
+ * this process opens an image it does not currently hold open, and are skipped only while a handle
+ * on that image is already live.
+ *
+ * The rule this replaces asked the kernel whether the image was still mapped after an unload and,
+ * if it was, skipped the constructors on the next load - reasoning that an image that still exists
+ * still holds the data its constructors wrote. Measured false on this console, 2026-09-20:
+ *
+ *     dylib: unload of module 16522 -> .init_array 0x806eecc78 is STILL MAPPED,
+ *            so the next load will NOT run its constructors
+ *     ...
+ *     fatal: signal 11 - SIGSEGV, si_code 1, fault address 0x10, rip 0x8008bc259
+ *
+ * rip is GBIInfo::loadMicrocode+0x49 in mupen64plus_next, and the instruction is
+ *
+ *     4c230: movq 0x818(%rdi), %rbx      ; m_list.head.next
+ *     4c259: cmpl %r15d, 0x10(%rsi)      ; rsi = that pointer, and it is 0
+ *
+ * A constructed empty std::list has head.next pointing at the head itself; zero is what raw .bss
+ * holds. The image the kernel reported as "still mapped" was NOT the image that then ran: the next
+ * LoadStartModule produced a fresh mapping, at the same address, with .bss zeroed - so the address
+ * matched, the constructors were skipped, and every global with a dynamic initialiser stayed zero.
+ * Every C++ core broke this way and every C core was unaffected, which is exactly the split the
+ * console showed: N64 and Cave Story dead, prboom and dinothawr fine.
+ *
+ * The fault the old rule was written against is still covered, and by something narrower: the 0x54
+ * write into a re-constructed std::vector came from running constructors over an image THIS PROCESS
+ * STILL HAD OPEN. That is the one case this skips, and it needs no question put to the kernel -
+ * dylib_load and dylib_close already know. */
 
 /* ⚠ ASK THE KERNEL WHETHER THE IMAGE IS STILL THERE, RATHER THAN INFERRING IT FROM THE CLOSE.
  *
@@ -215,20 +248,42 @@ static bool dylib_orbis_image_resident(const void *at)
 
 /* Drop a module's record. Found by id because that is all dylib_close is given - the id is stable
  * for the length of one open, which is exactly the span this needs. */
-static void dylib_orbis_forget(dylib_t lib)
+/* One handle on this image is gone. THE RECORD STAYS: it is what lets the next load recognise the
+ * image, and `open` reaching zero is what tells that load to construct. Dropping the record here is
+ * what the previous version did, and it made "have we got this image open" unanswerable. */
+static void dylib_orbis_release(dylib_t lib)
 {
    int32_t  mod = (int32_t)(intptr_t)lib;
-   unsigned i   = 0;
+   unsigned i, k;
 
-   while (i < dylib_orbis_n_done)
+   for (i = 0; i < dylib_orbis_n_done; i++)
    {
-      if (dylib_orbis_ctors_done[i].mod != mod)
+      for (k = 0; k < dylib_orbis_ctors_done[i].open && k < DYLIB_ORBIS_MAX_OPEN; k++)
       {
-         i++;
-         continue;
+         if (dylib_orbis_ctors_done[i].mods[k] != mod)
+            continue;
+         dylib_orbis_ctors_done[i].mods[k] =
+            dylib_orbis_ctors_done[i].mods[dylib_orbis_ctors_done[i].open - 1];
+         dylib_orbis_ctors_done[i].open--;
+         return;
       }
-      dylib_orbis_ctors_done[i] = dylib_orbis_ctors_done[--dylib_orbis_n_done];
+      /* More handles than the array holds: the count is still right to decrement. */
+      if (dylib_orbis_ctors_done[i].mod == mod && dylib_orbis_ctors_done[i].open)
+      {
+         dylib_orbis_ctors_done[i].open--;
+         return;
+      }
    }
+}
+
+/* How many handles this process still holds on the image whose .init_array is at `at`. */
+static unsigned dylib_orbis_open_count(const void *at)
+{
+   unsigned i;
+   for (i = 0; i < dylib_orbis_n_done; i++)
+      if (dylib_orbis_ctors_done[i].init_array == at)
+         return dylib_orbis_ctors_done[i].open;
+   return 0;
 }
 
 /* The .init_array address recorded for an open module id, or NULL if we have no record. */
@@ -258,7 +313,7 @@ static void dylib_orbis_run_init_array(dylib_t lib, const char *path)
     * Sixteen slots because a session with more distinct cores loaded than that is not a case this
     * needs to be clever about - past the end it simply stops running constructors, which is the
     * behaviour every core had before this function existed. */
-   unsigned j;
+   unsigned j, k;
    orbis_ctor_t *first = NULL, *last = NULL;
    int32_t       mod   = (int32_t)(intptr_t)lib;
    unsigned      ran   = 0;
@@ -300,8 +355,32 @@ static void dylib_orbis_run_init_array(dylib_t lib, const char *path)
          continue;
       if (strncmp(dylib_orbis_ctors_done[j].path, path, DYLIB_ORBIS_PATH_MAX - 1))
          continue;
-      dylib_orbis_ctors_done[j].mod = mod;
-      return;
+      slot = j;
+      /* ⚠ THE SAME MODULE ID IS THE SAME IMAGE; A NEW ID IS A NEW ONE, EVEN AT THE SAME ADDRESS.
+       *
+       * sceKernelLoadStartModule refcounts by path: asked for a module this process already has,
+       * it returns the id it returned before, and that is one image with one .bss. Running the
+       * constructors again over it rebuilds every global underneath the code using them - the 0x54
+       * write into a re-constructed std::vector, measured on flycast on 2026-08-30.
+       *
+       * Asked for a module that was unloaded, it maps a FRESH image - frequently at the same
+       * address, with .bss zeroed - and hands back a NEW id. Skipping the constructors there is
+       * what killed every C++ core on 2026-09-20: rsi = 0 out of a std::list head that no
+       * constructor had ever pointed at itself.
+       *
+       * Holding a handle is not the question and was the wrong rule an hour ago: this frontend
+       * keeps its info-probe handle open while it loads the core for real, so "we already have one
+       * open" matched a genuinely fresh image. The id answers exactly, and the kernel is the one
+       * assigning it. */
+      for (k = 0; k < dylib_orbis_ctors_done[j].open && k < DYLIB_ORBIS_MAX_OPEN; k++)
+      {
+         if (dylib_orbis_ctors_done[j].mods[k] != mod)
+            continue;
+         ps4_log("dylib: %s is module %d, which is already open here - NOT re-running its "
+                 "constructors over a live image", path, mod);
+         return;
+      }
+      break;
    }
 
    for (; first < last; first++)
@@ -318,7 +397,11 @@ static void dylib_orbis_run_init_array(dylib_t lib, const char *path)
       slot = dylib_orbis_n_done++;
    if (slot != (unsigned)-1)
    {
+      unsigned at = dylib_orbis_ctors_done[slot].open;
       dylib_orbis_ctors_done[slot].mod        = mod;
+      if (at < DYLIB_ORBIS_MAX_OPEN)
+         dylib_orbis_ctors_done[slot].mods[at] = mod;
+      dylib_orbis_ctors_done[slot].open       = at + 1;
       dylib_orbis_ctors_done[slot].init_array = (void*)start;
       strncpy(dylib_orbis_ctors_done[slot].path, path, DYLIB_ORBIS_PATH_MAX - 1);
       dylib_orbis_ctors_done[slot].path[DYLIB_ORBIS_PATH_MAX - 1] = '\0';
@@ -545,13 +628,18 @@ void dylib_close(dylib_t lib)
       /* ⚠ LOGGED EVERY TIME, BECAUSE THIS IS THE MEASUREMENT THE NEXT DIAGNOSIS RESTS ON. Which
        * way this answers decides whether the next load constructs or not, and a wrong answer
        * shows up as one of the two faults named above rather than as anything mentioning modules. */
-      ps4_log("dylib: unload of module %d -> rc 0x%08x res %d; .init_array %p is %s, so the next "
-              "load %s run its constructors",
+      dylib_orbis_release(lib);
+      /* ⚠ RESIDENCY IS REPORTED AND NO LONGER DECIDES ANYTHING. It is kept in the log because it is
+       * the measurement that disproved the rule it used to drive: on 2026-09-20 an image reported
+       * STILL MAPPED was replaced by a fresh mapping at the same address, with .bss zeroed, and the
+       * skipped constructors killed every C++ core. What decides now is whether this process still
+       * holds a handle on the image. */
+      ps4_log("dylib: unload of module %d -> rc 0x%08x res %d; .init_array %p is %s; %u handle(s) "
+              "still open here, so the next load %s run its constructors",
             (int)(intptr_t)lib, (unsigned)rc, res, init_array,
             resident ? "STILL MAPPED" : "GONE",
-            resident ? "will NOT" : "will");
-      if (!resident)
-         dylib_orbis_forget(lib);
+            dylib_orbis_open_count(init_array),
+            dylib_orbis_open_count(init_array) ? "will NOT" : "will");
    }
 #else
 #ifndef NO_DLCLOSE
