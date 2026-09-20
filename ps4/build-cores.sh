@@ -721,7 +721,20 @@ core_make_flags() {
     # GLideN64 then compiles its desktop shaders instead of its ES ones. Which of the two is
     # correct is not a property of this core: it is which frontend the .prx will be loaded by,
     # and a mismatch is refused by runloop.c before the renderer is ever reached.
-    mupen64plus_next) echo "HAVE_THR_AL=1 WITH_DYNAREC=x86_64$([[ $GL_FLAVOUR == es ]] && echo ' FORCE_GLES3=1')" ;;
+    # ⚠ THE THREE FLAGS BACK ON THIS LINE ARE WHAT THE 60 fps RUN WAS BUILT WITH, and dropping them
+    # is why N64 went black on 2026-09-20. d7ccfa43e (28 Aug) built this core with
+    # HAVE_PARALLEL_RDP=1 HAVE_PARALLEL_RSP=1 LLE=1 and CORE-STATUS.md recorded the result on
+    # hardware: 60 fps, GLideN64 + HLE RSP, 8.3M. 182e863ed (the same day, hours later) dropped all
+    # three while fixing something else, and no console run followed - the core shrank to 5.7M and
+    # every build since, ours and CI's, carried the smaller one. Measured on hardware 2026-09-20:
+    # SIGSEGV at fault address 0x10 inside GBIInfo::loadMicrocode (GLideN64/src/GBI.cpp), with
+    # gliden64 having already reported "GL 4.6 core ... fbEmulation 1". The console's own config
+    # asks for rdp-plugin=gliden64 and rsp-plugin=hle, which is exactly what the 28 Aug run used,
+    # so this is the build and not the selection.
+    #
+    # FORCE_GLES3 is NOT restored with them: it left on 2026-08-31 with the switch to desktop GL
+    # over zink, which is a deliberate and tested change (aec5d30ec).
+    mupen64plus_next) echo "HAVE_PARALLEL_RDP=1 HAVE_PARALLEL_RSP=1 LLE=1 HAVE_THR_AL=1 WITH_DYNAREC=x86_64$([[ $GL_FLAVOUR == es ]] && echo ' FORCE_GLES3=1')" ;;
     parallel_n64)     echo "HAVE_PARALLEL=1 HAVE_PARALLEL_RSP=1 HAVE_THR_AL=1 WITH_DYNAREC=x86_64" ;;
     # ⚠ TWO VARIABLES THIS CORE SPELLS DIFFERENTLY FROM THE REST, AND BOTH ARE PLATFORM FACTS.
     #
