@@ -93,6 +93,24 @@ recompiler takes the arena from `orbis_jit` now, through patch 0001 in the kit's
 ⚠ So the difference between this sweep and CI is partly the host, not the tree. A core that fails
 here and passes there is a fact about two clangs, and the verdict column cannot tell them apart.
 
+## flycast, and a confirmation that was never written down
+
+`flycast` has no row in the tables below, which until 2026-09-20 read as "never tried". It was
+tried: the maintainer played **Soul Calibur** on it before the porting-kit split and confirmed it to
+an agent that did not record it. So the core's status is **plays, before 2026-09-18**, and the crash
+it shows today is a REGRESSION rather than a first attempt - which is what the missing row cost,
+because the same evening was spent treating it as new ground.
+
+⚠ **A verdict that is not in this file does not exist.** Three separate failures on 2026-09-20 were
+each a build flag or a file that changed under a core nobody launched afterwards, and each was found
+by comparing against what this file said. A confirmation kept in a conversation is not available to
+that comparison.
+
+Today's crash, for the next person: SIGSEGV with `si_addr` **0** - a null dereference, not a fastmem
+miss - reported first by flycast's own handler (`[COMMON] SIGSEGV invalid access to 0`), which then
+ends the process, after which the kernel reports SIGSYS from `_exit`. The faulting `rip` was lost
+because our report printed the backtrace before the registers; that order is fixed.
+
 ## Built and on the console — 101 cores
 
 | Core | Name | Size | Built from | Status | Notes |
