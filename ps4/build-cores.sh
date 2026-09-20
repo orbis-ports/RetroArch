@@ -125,12 +125,39 @@ ORBIS_COMPAT_DIR="$(cd "$ORBIS_COMPAT_DIR" && pwd -P)"
 ORBIS_KIT_DIR="$(cd "$ORBIS_KIT_DIR" && pwd -P)"
 export ORBIS_COMPAT_DIR ORBIS_KIT_DIR
 
-# The linker script moved to the kit with the rest of cmake/ on 2026-09-18; the overlay is the
-# fallback because it carried it until then, and a pin older than the move still has it.
-ORBIS_LINK_SCRIPT="$ORBIS_KIT_DIR/cmake/orbis-tls.ld"
-[[ -f "$ORBIS_LINK_SCRIPT" ]] || ORBIS_LINK_SCRIPT="$ORBIS_COMPAT_DIR/cmake/orbis-tls.ld"
-[[ -f "$ORBIS_LINK_SCRIPT" ]] || { echo "build-cores: no orbis-tls.ld in the kit or the overlay" >&2; exit 1; }
-export ORBIS_LINK_SCRIPT
+# ⚠ TWO SCRIPTS, AND GIVING A CORE THE EXECUTABLE'S ONE COST EVERY C++ CORE ON THE CONSOLE.
+#
+# orbis-tls.ld links an EXECUTABLE. ps4/orbis-module.ld links a .prx, and the difference that
+# matters here is four lines: the module script defines __init_array_start and __init_array_end
+# AROUND the collected .init_array and KEEPs it, sorted by priority. The executable script does
+# not define them at all - so those two names stay what crtlib.o makes them, BSS variables eight
+# bytes apart, and the loader's constructor walker (libretro-common/dynamic/dylib.c, which looks
+# them up with sceKernelDlsym) finds an empty range and runs nothing.
+#
+# Measured 2026-09-20 on mupen64plus_next built with the executable script:
+#
+#     llvm-nm mupen64plus_next.elf | grep init_array
+#     000000000667cc80 B __init_array_end
+#     000000000667cc78 B __init_array_start      <- 8 bytes, in .bss, i.e. nothing to run
+#
+#     on the console: SIGSEGV, fault address 0x10, rip = GBIInfo::loadMicrocode+0x49
+#     4c259: cmpl %r15d, 0x10(%rsi)   with rsi = m_list.head.next = 0
+#
+# A constructed empty std::list points its head at itself; zero is raw .bss. Every C++ core died
+# this way - N64, Cave Story - and every C core was untouched, because C globals need no
+# constructor. It arrived with 9c7513d84 on 2026-09-18, when the script moved to the kit and this
+# line started naming the executable one for everything.
+#
+# So: ORBIS_EXE_LINK_SCRIPT is for the CMake toolchain file below, whose CMAKE_EXE_LINKER_FLAGS
+# genuinely link executables (CMake's own try_compile probes). The module link near the bottom of
+# this script uses ps4/orbis-module.ld and says so by name.
+ORBIS_EXE_LINK_SCRIPT="$ORBIS_KIT_DIR/cmake/orbis-tls.ld"
+[[ -f "$ORBIS_EXE_LINK_SCRIPT" ]] || ORBIS_EXE_LINK_SCRIPT="$ORBIS_COMPAT_DIR/cmake/orbis-tls.ld"
+[[ -f "$ORBIS_EXE_LINK_SCRIPT" ]] || { echo "build-cores: no orbis-tls.ld in the kit or the overlay" >&2; exit 1; }
+export ORBIS_EXE_LINK_SCRIPT
+
+ORBIS_MODULE_LINK_SCRIPT="$HERE/orbis-module.ld"
+[[ -f "$ORBIS_MODULE_LINK_SCRIPT" ]] || { echo "build-cores: no ps4/orbis-module.ld beside this script" >&2; exit 1; }
 
 # ⚠ THE KIT'S RUNTIME LIBRARY, WHICH IS WHERE orbis_jit_* HAS LIVED SINCE 2026-09-20. Eight of the
 # patches in the kit's registry call orbis_jit_alloc/_at/_protect/_free/_state and they used to get
@@ -499,7 +526,7 @@ set(CMAKE_ASM_FLAGS_INIT "${ORBIS_ARCH[*]} ${C_INCLUDES[*]}")
 #
 # ⚠ THE CORE'S OWN SHARED/MODULE LINK IS STILL EXPECTED TO FAIL and is left alone deliberately -
 # build-cores.sh collects the objects and links them against ps4/orbis-module.ld itself.
-set(CMAKE_EXE_LINKER_FLAGS_INIT "-nostdlib -fuse-ld=lld -pie -Wl,-m,elf_x86_64 -Wl,--script=$ORBIS_LINK_SCRIPT -Wl,--eh-frame-hdr -Wl,--no-rosegment -L$TOOLCHAIN/lib $ORBIS_COMPAT_LINK")
+set(CMAKE_EXE_LINKER_FLAGS_INIT "-nostdlib -fuse-ld=lld -pie -Wl,-m,elf_x86_64 -Wl,--script=$ORBIS_EXE_LINK_SCRIPT -Wl,--eh-frame-hdr -Wl,--no-rosegment -L$TOOLCHAIN/lib $ORBIS_COMPAT_LINK")
 set(CMAKE_C_STANDARD_LIBRARIES   "-lc -lkernel -lc++ $TOOLCHAIN/lib/crt1.o")
 set(CMAKE_CXX_STANDARD_LIBRARIES "-lc -lkernel -lc++ $TOOLCHAIN/lib/crt1.o")
 
@@ -1548,7 +1575,7 @@ for core in "${CORES[@]}"; do
   # as "a GL core, otherwise complete" - the opposite of the truth. The note below quotes the first
   # symbol either way, but the log has to hold all of them for anyone to work from.
   capped ld.lld "${objs[@]}" "$WEAK_STUBS" "${KEEP_SYMS[@]}" --error-limit=0 -o "$WORK/$core.elf" \
-        -m elf_x86_64 -pie --script "${ORBIS_LINK_SCRIPT:-$HERE/orbis-module.ld}" --eh-frame-hdr --no-rosegment \
+        -m elf_x86_64 -pie --script "$ORBIS_MODULE_LINK_SCRIPT" --eh-frame-hdr --no-rosegment \
         -L"$TOOLCHAIN/lib" -L"$ORBIS_COMPAT_DIR/build" "$COMMON_LIB" "$CORE_SUPPORT_LIB" \
         -lorbis-compat "$ORBIS_RUNTIME_LIB" -lc -lkernel -lc++ -lSceNet -lSceUserService \
         "$TOOLCHAIN/lib/crtlib.o" >"$WORK/$core.link" 2>&1
@@ -1564,6 +1591,31 @@ for core in "${CORES[@]}"; do
     err="$(sed -n 's/.*undefined symbol: //p' "$WORK/$core.link" | head -1 | cut -c1-46)"
     report "$core" LINK "${#objs[@]}o" "$commit" "${err:-link failed}"
     continue
+  fi
+
+  # ⚠ AN EMPTY .init_array IS A LINK DEFECT, NOT A PROPERTY OF THE CORE, AND IT IS SILENT.
+  #
+  # The loader walks __init_array_start..__init_array_end to run a module's global constructors.
+  # Linked with the wrong script those two are crtlib.o's BSS variables, eight bytes apart, and the
+  # walk runs nothing: the core loads, starts, and dies later on a zeroed global - measured as
+  # SIGSEGV at fault address 0x10 inside a std::list walk in GLideN64 on 2026-09-20. Nothing about
+  # that failure mentions constructors, which is why the check belongs here, one line after the
+  # link, where the answer is cheap and unambiguous.
+  #
+  # A C core legitimately has an empty array, so an empty one is reported and not fatal; what is
+  # fatal is the shape that says the SYMBOLS came from crtlib.o rather than from the script - the
+  # two of them eight bytes apart in .bss.
+  _ia_start="$(llvm-nm "$WORK/$core.elf" 2>/dev/null | awk '$3=="__init_array_start"{print $1}')"
+  _ia_end="$(llvm-nm "$WORK/$core.elf" 2>/dev/null | awk '$3=="__init_array_end"{print $1}')"
+  _ia_kind="$(llvm-nm "$WORK/$core.elf" 2>/dev/null | awk '$3=="__init_array_start"{print $2}')"
+  if [[ -n "$_ia_start" && -n "$_ia_end" ]]; then
+    _ia_n=$(( (0x$_ia_end - 0x$_ia_start) / 8 ))
+    if [[ "$_ia_kind" == "B" || "$_ia_kind" == "b" ]]; then
+      report "$core" CTORS "${#objs[@]}o" "$commit" \
+             "__init_array_start is in .bss - linked with the executable script, constructors will not run"
+      continue
+    fi
+    [[ "$_ia_n" -gt 0 ]] || echo "   note: $core has an empty .init_array (no global constructors)"
   fi
 
   # ⚠ -k KEEPS GOING PAST A FAILURE, so a partial build still leaves objects and would link into
