@@ -142,6 +142,7 @@ export ORBIS_LINK_SCRIPT
 # toolchain file as orbis-compat/runtime/ - the same path ps4-openorbis.cmake defaults to.
 ORBIS_RUNTIME_DIR="$ORBIS_KIT_DIR/runtime"
 [[ -f "$ORBIS_RUNTIME_DIR/include/orbis_jit.h" ]] || ORBIS_RUNTIME_DIR="$ORBIS_COMPAT_DIR/runtime"
+
 [[ -f "$ORBIS_RUNTIME_DIR/include/orbis_jit.h" ]] || {
   echo "build-cores: no runtime/include/orbis_jit.h in the kit or beside the overlay - the eight" >&2
   echo "             executable-memory patches will not compile. Update ORBIS_KIT_DIR." >&2; exit 1; }
@@ -158,6 +159,19 @@ fi
 export ORBIS_RUNTIME_DIR ORBIS_RUNTIME_LIB
 . "${ORBIS_KIT_DIR}/scripts/ps4/orbis-env.sh"
 TOOLCHAIN="$OO_PS4_TOOLCHAIN"
+
+# ⚠ THE PORTLIBS PREFIX IS AN INSTALLED ONE AND ITS ABSENCE IS NOT AN ERROR HERE. A core that asks
+# find_package(SDL2) needs it - trident does, through Panda3DS - and every other core in the recipe
+# does not, so a sweep on a machine that never ran `cmake --install` must still build the other
+# hundred. Resolved the way OO_PS4_TOOLCHAIN is: the environment first, then the SDK's own portlibs,
+# which is where orbis-porting-kit/PORTLIBS.md says a prefix lands by default.
+if [[ -z "${ORBIS_PORTLIBS_DIR:-}" && -d "$OO_PS4_TOOLCHAIN/portlibs" ]]; then
+  ORBIS_PORTLIBS_DIR="$OO_PS4_TOOLCHAIN/portlibs"
+fi
+if [[ -n "${ORBIS_PORTLIBS_DIR:-}" ]]; then
+  ORBIS_PORTLIBS_DIR="$(cd "$ORBIS_PORTLIBS_DIR" && pwd -P)"
+  export ORBIS_PORTLIBS_DIR
+fi
 
 # ⚠ ORDERED BY HOST, NOT BY NAME. bin/linux/create-fself exists on a Mac too - it is a Linux ELF
 # the kernel cannot execute - and a test for -x says yes to it. Naming it unconditionally produced
@@ -492,11 +506,21 @@ set(CMAKE_CXX_STANDARD_LIBRARIES "-lc -lkernel -lc++ $TOOLCHAIN/lib/crt1.o")
 # NEVER for programs: a core's build may want pkg-config, python or a shader compiler, and those
 # are the HOST's. ONLY for libraries and headers: anything found outside the sysroot would be this
 # desktop's, which is the whole reason -nostdinc is on the compile line.
-set(CMAKE_FIND_ROOT_PATH "$TOOLCHAIN;$ORBIS_COMPAT_DIR")
+set(CMAKE_FIND_ROOT_PATH "$TOOLCHAIN;$ORBIS_COMPAT_DIR${ORBIS_PORTLIBS_DIR:+;$ORBIS_PORTLIBS_DIR}")
 set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
 set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
 set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
 set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)
+
+# ⚠ THE PORTLIBS PREFIX HAS TO BE ON CMAKE_FIND_ROOT_PATH AS WELL AS ON CMAKE_PREFIX_PATH, and
+# leaving it off the first is indistinguishable from not installing it. MODE_PACKAGE is ONLY above,
+# which is deliberate - a package found outside the sysroot would be this desktop's - and ONLY means
+# find_package() searches the re-rooted prefixes and nothing else. A prefix named on CMAKE_PREFIX_PATH
+# but absent from CMAKE_FIND_ROOT_PATH is therefore never looked in, and find_package(SDL2 CONFIG)
+# reports exactly what it reports when the package does not exist. Measured by the same trap in the
+# kit's toolchain file on 2026-09-20; the estimate there was "+2 lines" and it was three.
+set(CMAKE_PREFIX_PATH  "${ORBIS_PORTLIBS_DIR}")
+set(CMAKE_FIND_PACKAGE_PREFER_CONFIG TRUE)
 EOF
 
 # ⚠ CHECK THE FILE THAT WAS JUST WRITTEN, BECAUSE AN EMPTY ONE IS NOT AN ERROR ANYWHERE ELSE.
@@ -946,7 +970,11 @@ core_cmake_flags() { # core -> extra -D arguments, appended after the recipe's
     # Linux, FreeBSD or Apple. RenderDoc is a desktop GPU debugger that attaches over a loaded
     # .so; there is nothing on this console for it to attach to, so the honest configuration is
     # the one that does not compile its API at all.
-    trident) echo "-DORBIS=ON -DENABLE_RENDERDOC_API=OFF" ;;
+    # ⚠ USE_SYSTEM_SDL2 TAKES SDL OUT OF THIS CORE'S SUBMODULES. Panda3DS/CMakeLists.txt:60 has the
+    # option and :180-182 already does find_package(SDL2 CONFIG REQUIRED) + SDL2::SDL2, so the whole
+    # switch is this flag plus a prefix on CMAKE_FIND_ROOT_PATH above. Without the prefix the option
+    # turns a working build into a configure error, which is why the two changes are one commit.
+    trident) echo "-DORBIS=ON -DENABLE_RENDERDOC_API=OFF -DUSE_SYSTEM_SDL2=ON" ;;
     # ⚠ WITHOUT THIS THE CORE HAS NO LANGUAGE RUNTIME AT ALL, AND IT IS A SEGFAULT RATHER
     # THAN A MISSING FEATURE. BUILD_STATIC defaults ON only for ANDROID, EMSCRIPTEN, the 3DS, the
     # Switch and BAREMETALPI (CMakeLists.txt:28); CMAKE_SYSTEM_NAME is FreeBSD here, so it came
@@ -1377,7 +1405,7 @@ for core in "${CORES[@]}"; do
     # headers above, one layer out, and it ends in a core that links a host shared object.
     # PKG_CONFIG_LIBDIR REPLACES the default search path rather than adding to it, so pointing it
     # at the SDK means pkg-config finds what the SDK ships and otherwise finds nothing.
-    ( export PKG_CONFIG_LIBDIR="$TOOLCHAIN/lib/pkgconfig" \
+    ( export PKG_CONFIG_LIBDIR="$TOOLCHAIN/lib/pkgconfig${ORBIS_PORTLIBS_DIR:+:$ORBIS_PORTLIBS_DIR/lib/pkgconfig}" \
              PKG_CONFIG_SYSROOT_DIR="$TOOLCHAIN" \
       && capped cmake -S "$src" -B "$cbuild" -G "Unix Makefiles" \
           -DCMAKE_TOOLCHAIN_FILE="$CMAKE_TOOLCHAIN" -DCMAKE_BUILD_TYPE=Release \
