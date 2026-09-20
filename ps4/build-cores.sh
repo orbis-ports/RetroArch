@@ -838,7 +838,21 @@ core_make_flags() {
     # GLES frontend there is no desktop GL to resolve against and the surface renderer is the only
     # answer. Under the desktop-GL one that ships, the unix arm's own default is the right one and
     # GLAD resolves through the frontend's proc-address exactly as it was written to.
-    scummvm)          echo "BUILD_64BIT=1 LITE=1$([[ $GL_FLAVOUR == es ]] && echo ' FORCE_OPENGLNONE=1') USE_IMGUI= DEBUG_ALLOW_DIRTY_SUBMODULES=1" ;;
+    # ⚠ FORCE_OPENGLNONE=1 ON BOTH FLAVOURS, AND MAKING IT CONDITIONAL COST THE CORE ITS PICTURE.
+    # ScummVM's own OpenGL backend draws through backends/graphics/opengl/pipelines/shader.cpp with
+    # no vertex array object bound. That is legal in GLES2 and in a compatibility context, and it is
+    # GL_INVALID_OPERATION in a core profile - which is what this port gives a core since
+    # 2026-08-31. Measured on the console 2026-09-20, hundreds of times in one run:
+    #
+    #     GL ERROR: GL_INVALID_OPERATION on glad_glDrawArrays(0x0005, 0, 4)
+    #       backends/graphics/opengl/pipelines/shader.cpp:100
+    #
+    # Sound, input and save games all worked; the screen stayed black. With the flag, ScummVM keeps
+    # its software renderer and hands finished frames to the libretro video callback, which is how
+    # this core was built until aec5d30ec made the flag follow the GL flavour - and it is the shape
+    # every other 2D core here uses. A GL path for this core is a separate piece of work: it needs a
+    # VAO bound around its draws, upstream, not a build flag.
+    scummvm)          echo "BUILD_64BIT=1 LITE=1 FORCE_OPENGLNONE=1 USE_IMGUI= DEBUG_ALLOW_DIRTY_SUBMODULES=1" ;;
     *)                echo "" ;;
   esac
 }
