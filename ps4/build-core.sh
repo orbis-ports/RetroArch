@@ -87,6 +87,21 @@ export ORBIS_COMPAT_DIR ORBIS_KIT_DIR
 . "${ORBIS_KIT_DIR}/scripts/ps4/orbis-env.sh"
 TOOLCHAIN="$OO_PS4_TOOLCHAIN"
 ORBIS_COMPAT="$ORBIS_COMPAT_DIR"
+
+# ⚠ THE KIT'S RUNTIME LIBRARY, FOR A CORE THAT NAMES <orbis_jit.h>. The executable-memory arena was a
+# member of liborbis-compat.a until 2026-09-20 and is liborbis-runtime.a's now, because it defines
+# seven orbis_jit_* names and no libc name - a library, not a correction. This script links no overlay
+# archive at all, so a core calling orbis_jit_alloc has never resolved here; naming the runtime
+# archive is what makes single-core builds match what ps4/build-cores.sh does.
+#
+# Resolved without building anything: this script is the small one, run against a single core, and a
+# cmake invocation buried in it would be a surprise. Absent, the include path and the link line are
+# simply shorter and a core that calls the arena fails with `undefined symbol: orbis_jit_alloc` - the
+# same failure it gave before the archive existed.
+ORBIS_RUNTIME_DIR="$ORBIS_KIT_DIR/runtime"
+[[ -f "$ORBIS_RUNTIME_DIR/include/orbis_jit.h" ]] || ORBIS_RUNTIME_DIR="$ORBIS_COMPAT_DIR/runtime"
+ORBIS_RUNTIME_LIB="$ORBIS_RUNTIME_DIR/build/liborbis-runtime.a"
+[[ -f "$ORBIS_RUNTIME_LIB" ]] || ORBIS_RUNTIME_LIB=""
 CORE_DIR=""
 OUT=""
 COMMON_DIR=""
@@ -123,6 +138,12 @@ CFLAGS=(
   -isystem "$TOOLCHAIN/include"
   -DORBIS -D__ORBIS__ -D__PS4__ -DPS4 -D_BSD_SOURCE=1 -D__LIBRETRO__
 )
+
+# <orbis_jit.h> and <orbis_boot.h> - appended rather than spliced into the array above so that a
+# path with a space in it stays one argument.
+if [[ -d "$ORBIS_RUNTIME_DIR/include" ]]; then
+  CFLAGS+=(-isystem "$ORBIS_RUNTIME_DIR/include")
+fi
 
 # The replacement's headers go FIRST, so the core's own code and the common code it links
 # against agree on one set of declarations rather than each seeing its own.
@@ -202,7 +223,7 @@ else
   # this line is left alone deliberately. See orbis-compat/cmake/orbis-tls.ld.
   ld.lld "${OBJS[@]}" -o "$INT/core.elf" \
     -m elf_x86_64 -pie --script "$TOOLCHAIN/link.x" --eh-frame-hdr --no-rosegment \
-    -L"$TOOLCHAIN/lib" -lc -lkernel -lc++ "$CRTLIB" 2>&1 \
+    -L"$TOOLCHAIN/lib" ${ORBIS_RUNTIME_LIB:+"$ORBIS_RUNTIME_LIB"} -lc -lkernel -lc++ "$CRTLIB" 2>&1 \
     | grep -v "cannot find entry symbol _start" || true
 
   [[ -f "$INT/core.elf" ]] || { echo "build-core: the module did not link" >&2; exit 1; }

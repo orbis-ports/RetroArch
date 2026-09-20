@@ -177,6 +177,30 @@ ifeq ($(wildcard $(ORBIS_COMPAT_DIR)/include/orbis_prefix.h),)
   $(error orbis-compat not found at '$(ORBIS_COMPAT_DIR)'. Set ORBIS_COMPAT_DIR.)
 endif
 
+# ⚠ AND THE KIT'S RUNTIME LIBRARY, WHICH IS A SECOND ARCHIVE AND IS LINKED THE OPPOSITE WAY.
+# liborbis-compat.a is the CORRECTION roof and is force-loaded, because nothing references an
+# interposer. liborbis-runtime.a is the API a program CALLS BY NAME - here ps4/orbis_crash_handlers.cpp
+# names orbis::installCrashHandlers - so it goes on the line WITHOUT --whole-archive and only the
+# members something wants are linked. Measured 2026-09-20 with `ld.lld --why-extract` on this exact
+# link: ONE member, orbis_boot.cpp.obj, pulled by ps4/orbis_crash_handlers.o, out of 1099 extractions.
+# Not ime, not data, and NOT jit - ps4/orbis_exec_mem.c is compiled into the CORES' support archive by
+# ps4/build-cores.sh and is not in this executable's object list at all (checked: no ps4/orbis_exec_mem.o
+# in OBJ, and llvm-nm over the linked .elf finds no orbis_jit_* in it). The arena reaches the .prx
+# modules, where it is wanted, and this frontend carries only the crash handler it asked for.
+#
+# ⚠ BOTH FILES WERE MEMBERS OF liborbis-compat.a UNTIL 2026-09-20 and arrived through
+# --whole-archive, which is why this Makefile never had to name them. orbis-compat/README.md §1.1
+# has the per-member table; the short version is that a member defining only orbis_* names cannot be
+# reached except by a program that writes one of them down, and force-loading it into the
+# conformance suite and both of the kit's examples was the cost of keeping it in a libc overlay.
+#
+# ⚠ RECURSIVE (=), NOT IMMEDIATE (:=), for the same reason ORBIS_VKLOADER_DIR above is: the value
+# depends on ORBIS_KIT_DIR and on ORBIS_COMPAT_DIR, and ORBIS_COMPAT_DIR is assigned in this very
+# block. The second arm is the bundle layout, where the kit's runtime/ is staged next to the
+# toolchain file as orbis-compat/runtime/ - the same path ps4-openorbis.cmake defaults to.
+ORBIS_RUNTIME_DIR  = $(if $(wildcard $(ORBIS_KIT_DIR)/runtime/include/orbis_jit.h),$(ORBIS_KIT_DIR)/runtime,$(ORBIS_COMPAT_DIR)/runtime)
+ORBIS_RUNTIME_LIB  = $(ORBIS_RUNTIME_DIR)/build/liborbis-runtime.a
+
 UNAME_S := $(shell uname -s)
 ifeq ($(UNAME_S),Darwin)
   OO_BINDIR := $(TOOLCHAIN)/bin/macos
@@ -475,7 +499,12 @@ ARCHFLAGS := --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables \
 # Behind the SDK's directory it would compile, do nothing, and say nothing.
 CLANG_RESOURCE_INC := $(shell $(CC) -print-resource-dir)/include
 
-C_INCLUDES   := -isystem $(ORBIS_COMPAT_DIR)/include -isystem $(TOOLCHAIN)/include \
+# ⚠ AND THE KIT'S RUNTIME HEADERS WITH IT. <orbis_jit.h> and <orbis_boot.h> were answered from the
+# overlay's include/ on every command line until 2026-09-20 and are the kit's now; ps4/orbis_exec_mem.c
+# and ps4/orbis_crash_handlers.cpp say `#include <orbis_jit.h>` and `<orbis_boot.h>` unchanged, which
+# is the whole point of putting the directory here rather than editing them.
+C_INCLUDES   := -isystem $(ORBIS_COMPAT_DIR)/include -isystem $(ORBIS_RUNTIME_DIR)/include \
+                -isystem $(TOOLCHAIN)/include \
                 -isystem $(CLANG_RESOURCE_INC)
 
 # ⚠ AND FOR C++, libc++ GOES AHEAD OF BOTH. libc++ ships C-header wrappers that
@@ -485,7 +514,8 @@ C_INCLUDES   := -isystem $(ORBIS_COMPAT_DIR)/include -isystem $(TOOLCHAIN)/inclu
 # orbis_prefix.h (<stddef.h> + <stdint.h>, nothing else) is needed because the SDK's
 # own orbis/*.h are not self-contained.
 CXX_INCLUDES := -isystem $(TOOLCHAIN)/include/c++/v1 \
-                -isystem $(ORBIS_COMPAT_DIR)/include -isystem $(TOOLCHAIN)/include \
+                -isystem $(ORBIS_COMPAT_DIR)/include -isystem $(ORBIS_RUNTIME_DIR)/include \
+                -isystem $(TOOLCHAIN)/include \
                 -isystem $(CLANG_RESOURCE_INC) \
                 -include orbis_prefix.h
 
@@ -714,8 +744,13 @@ ifeq ($(WHOLE_ARCHIVE_LINK),1)
   WHOLE_END   := -Wl,--no-whole-archive
 endif
 
+# ⚠ THE RUNTIME ARCHIVE SITS AFTER THE OVERLAY AND BEFORE -lc, AND BOTH SIDES MATTER. It calls the
+# overlay (orbis_env_get, orbis_report, orbis_log, orbis::mmapDirectDescribe) and never the reverse,
+# so it reads in dependency order; and orbis_jit.c and orbis_boot.cpp reference memcpy, snprintf,
+# sigaction and setlocale, which an archive placed behind -lc would not get.
 LIBS := $(CORE_LIB) $(ORBIS_GL_LINK) $(RADV_LINK) $(PS4_LIBS) \
         -Wl,--whole-archive $(ORBIS_COMPAT_LIB) -Wl,--no-whole-archive $(ORBIS_LIBC16_OBJS) \
+        $(ORBIS_RUNTIME_LIB) \
         -lc -lkernel -lc++ -lc++abi -lunwind $(TOOLCHAIN)/lib/crt1.o
 
 # ---------------------------------------------------------------------------
@@ -760,6 +795,7 @@ LDFLAGS:   $(LDFLAGS)
 LIBS:      $(LIBS)
 TOOLCHAIN: $(TOOLCHAIN)
 OVERLAY:   $(ORBIS_COMPAT_DIR)
+RUNTIME:   $(ORBIS_RUNTIME_DIR)
 OBJ:       $(OBJ)
 endef
 export INFO
@@ -797,6 +833,14 @@ ps4/oc_netlog.o: $(ORBIS_COMPAT_DIR)/optional/orbis_netlog.cpp
 
 $(ORBIS_COMPAT_LIB):
 	$(error orbis-compat is not built: no $(ORBIS_COMPAT_LIB). Run ./build.sh in $(ORBIS_COMPAT_DIR).)
+
+# ⚠ AND THE SAME REFUSAL FOR THE RUNTIME ARCHIVE, BECAUSE THE FAILURE WITHOUT IT IS FAR FROM HERE.
+# An archive linked on demand that does not exist is not a link error naming the archive: lld is
+# handed a path that is not there, and if it were merely absent from the line the failure would be
+# `undefined symbol: orbis_jit_alloc` in an object 300 lines of output later. One line here says
+# which command to run instead.
+$(ORBIS_RUNTIME_LIB):
+	$(error the kit's runtime library is not built: no $(ORBIS_RUNTIME_LIB). Run $(ORBIS_RUNTIME_DIR)/build.sh.)
 
 # ⚠ SAY WHAT WAS BUILT, EVERY LINK. The three switches below are invisible in the result: the ELF is
 # the same size either way, the .pkg is byte-for-byte the same size as the previous day's, and a
@@ -841,7 +885,7 @@ export ORBIS_BUILD_SUMMARY
 # reached the console, while ccache served an object whose __TIME__ stamp still read the old build
 # and made the log agree with the wrong answer. Two independent things saying "unchanged" is what
 # made it survive that long.
-$(TARGET).elf: $(OBJ) $(ORBIS_COMPAT_LIB) \
+$(TARGET).elf: $(OBJ) $(ORBIS_COMPAT_LIB) $(ORBIS_RUNTIME_LIB) \
                $(if $(filter 1,$(HAVE_VULKAN)),$(RADV_ARCHIVE)) \
                $(if $(filter 1,$(HAVE_OPENGLES) $(HAVE_OPENGL_CORE)),$(GALLIUM_ARCHIVE))
 	@$(if $(Q), $(shell echo echo LD $@),)
