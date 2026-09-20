@@ -1544,7 +1544,11 @@ for core in "${CORES[@]}"; do
     report "$core" TIMEOUT "${#objs[@]}o" "$commit" "the link ran past ${CORE_TIMEOUT}s"
     continue
   elif [[ "$rc" -ne 0 ]]; then
-    err="$(grep -m1 -oP 'undefined symbol: \K.*' "$WORK/$core.link" | cut -c1-46)"
+    # ⚠ sed, NOT `grep -oP`. BSD grep has no -P, and it does not merely miss the symbol: it writes
+    # "grep: invalid option -- P" plus a usage block INTO THE REPORT, and the verdict degrades to
+    # the bare "link failed". Measured 2026-09-20 on trident, whose real cause - two undefined
+    # orbis_exec_mem_* - was sitting in the .link file the whole time.
+    err="$(sed -n 's/.*undefined symbol: //p' "$WORK/$core.link" | head -1 | cut -c1-46)"
     report "$core" LINK "${#objs[@]}o" "$commit" "${err:-link failed}"
     continue
   fi
@@ -1590,7 +1594,7 @@ for core in "${CORES[@]}"; do
   # refuses over a single unresolvable symbol, which its own message names - repeating that name
   # here is the difference between "it refused" and a verdict somebody can act on.
   if [[ ! -f "$WORK/$name.prx" ]]; then
-    why="$(grep -m1 -oP 'missing library for symbol \(\K[^)]+' "$WORK/$core.fself" 2>/dev/null)"
+    why="$(sed -n 's/.*missing library for symbol (\([^)]*\)).*/\1/p' "$WORK/$core.fself" 2>/dev/null | head -1)"
     # ⚠ BEFORE GUESSING, READ WHAT THE TOOL SAID. If create-fself could not run at all - a Linux
     # binary on a Mac, a missing file, a killed process - the capture holds that message and the
     # weak-symbol heuristic below would dress it up as a fact about the core. Measured: an
