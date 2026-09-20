@@ -65,6 +65,34 @@ Trusting it over the observation would have been a mistake.
 
 One core proving the path works is enough for now; the rest wait for matching content.
 
+## The sweep of 2026-09-20, which is what is on the console now
+
+A full local sweep on an Apple Silicon Mac, against today's tree - `orbis_jit` in the kit's runtime
+library, `RetroArch/ps4/orbis_exec_mem.c` deleted, RARCH_LOG to a file on /data:
+
+    113 built, 66 failed, 2 withheld (mednafen_psx, play), 1 left to a port of its own
+
+⚠ **The tables below are the 2026-08 run and still say 101 and 62.** Rather than restate 179 rows
+from a sweep nobody has tested a single core from, here is the delta, which is the part that
+carries information:
+
+**Six that the tables call failures and that build now:** `chailove`, `emuscv`, `fbalpha2012_cps2`,
+`geolith`, `pcsx_rearmed`, `vitaquake2`. pcsx_rearmed is the one with a reason attached - its
+recompiler takes the arena from `orbis_jit` now, through patch 0001 in the kit's registry.
+
+**Ten that built before and did not today, none of them this port's doing:**
+
+| Core | Verdict | What it actually said |
+|------|---------|-----------------------|
+| `citra_canary`, `duckstation`, `pcsx2`, `hatari` | CLONE | never reached a compiler: boost failed twice, two repositories now ask for credentials, and one upstream branch `master` is gone |
+| `applewin` | LINK | `SingleStep(bool)` - upstream drift |
+| `ishiiruka` | LINK | `glslang::InitializePoolIndex()` - upstream drift |
+| `dolphin`, `easyrpg`, `yaps2` | COMPILE | CMake refused in the core's own modules, before any of our flags |
+| `arduous` | NO-ABI | `-Werror,-Wunused-but-set-global` on `audio_cb` in its own `libretro.cpp`. The core turns warnings into errors; **this host's clang is 23.1.1 and CI's is older**, so the warning exists here and not there. One `-Wno-` in the recipe would settle it |
+
+⚠ So the difference between this sweep and CI is partly the host, not the tree. A core that fails
+here and passes there is a fact about two clangs, and the verdict column cannot tell them apart.
+
 ## Built and on the console — 101 cores
 
 | Core | Name | Size | Built from | Status | Notes |
