@@ -838,7 +838,7 @@ core_make_flags() {
     # GLES frontend there is no desktop GL to resolve against and the surface renderer is the only
     # answer. Under the desktop-GL one that ships, the unix arm's own default is the right one and
     # GLAD resolves through the frontend's proc-address exactly as it was written to.
-    scummvm)          echo "BUILD_64BIT=1 LITE=1$([[ $GL_FLAVOUR == es ]] && echo ' FORCE_OPENGLNONE=1') USE_IMGUI=" ;;
+    scummvm)          echo "BUILD_64BIT=1 LITE=1$([[ $GL_FLAVOUR == es ]] && echo ' FORCE_OPENGLNONE=1') USE_IMGUI= DEBUG_ALLOW_DIRTY_SUBMODULES=1" ;;
     *)                echo "" ;;
   esac
 }
@@ -1095,6 +1095,47 @@ core_cmake_flags() { # core -> extra -D arguments, appended after the recipe's
 # noted below); this is the other shape - two DIFFERENT vendored copies of one upstream library,
 # in different directories, at different versions - and there is no way to tell it apart from two
 # genuinely unrelated files that happen to share a name without knowing the tree.
+# ⚠ ONE FILE, AND IT IS NOT A HEADER - IT IS A PLAIN TEXT FILE CALLED `version`.
+#
+# scummvm vendors libretro-deps and puts that directory on the include path with -I. libmad ships a
+# file named `version` holding the string "0.15.1b". libc++'s <cstddef> includes <version>, `-I`
+# outranks `-isystem`, and the compiler therefore parses a version number as C++:
+#
+#     .../deps/libretro-deps/libmad/version:1:1: error: expected unqualified-id
+#         1 | 0.15.1b
+#
+# 346 objects compiled, Tables.o did not, and the link reported one undefined symbol -
+# MT32Emu::Tables::getInstance() - which says nothing about the cause. Measured 2026-09-20 with
+# clang 23.1.1; upstream moved to a tree that fetches these deps and CI's older clang did not
+# include <version> from that header.
+#
+# It cannot be a patch in the registry: deps/ is fetched by the core's own build and is not in
+# scummvm's git, so `git apply` has nothing to apply against. Nothing includes the file either -
+# libmad's own version macros live in version.h - so removing it costs nothing and restores a core
+# that has been in the index since August.
+core_pre_build_fixups() { # core, source dir, build dir -> remove what cannot be patched
+  case "$1" in
+    scummvm)
+      local _deps="$2/backends/platform/libretro/deps/libretro-deps"
+      local _v="$_deps/libmad/version"
+      # ⚠ THE DEPS ARE FETCHED WHILE make PARSES, SO THE DELETE HAS TO HAPPEN BETWEEN TWO make RUNS.
+      # dependencies.mk calls configure_submodules.sh from a $(shell ...) at parse time, so the tree
+      # does not exist before the build and IS restored by it: that script resets a submodule whose
+      # `git diff` is not empty, which a deleted file makes it. `make -n` parses the makefile -
+      # configuring the submodules - and compiles nothing, which is the gap this needs.
+      #
+      # ⚠ AND THE RESET IS THEN DECLINED BY ITS OWN SWITCH. DEBUG_ALLOW_DIRTY_SUBMODULES=1 is the
+      # script's fourth argument; with it the dirty tree is left alone and the deletion survives the
+      # real build's own parse. That flag is in scummvm's core_make_flags for the same reason.
+      ( cd "$3" && make -n DEBUG_ALLOW_DIRTY_SUBMODULES=1 >/dev/null 2>&1 ) || true
+      if [[ -f "$_v" && ! -d "$_v" ]]; then
+        rm -f "$_v"
+        echo "   note: removed libmad's plain-text 'version' file, which shadows <version>"
+      fi
+      ;;
+  esac
+}
+
 core_object_excludes() { # core -> find(1) path globs whose objects must not be linked
   case "$1" in
     flycast) echo '*/libchdr/deps/lzma-24.05/*' ;;
@@ -1499,6 +1540,7 @@ for core in "${CORES[@]}"; do
     # ran. mame2016 is safe - mame2016.mk:325 passes ARCH="" on its own sub-make line.
     _arch_flag="ARCH=x86_64"
     case "$core" in mame|hbmame) _arch_flag="" ;; esac
+    core_pre_build_fixups "$core" "$src" "$bdir"
     # shellcheck disable=SC2086
     ( cd "$bdir" && capped make -f "${makefile:-Makefile}" platform=unix $_arch_flag HAVE_CDROM=0 $makeflags \
           CC="$CC_ORBIS" CXX="$CXX_ORBIS" AR=llvm-ar -k -j"$JOBS" ) >"$WORK/$core.log" 2>&1
