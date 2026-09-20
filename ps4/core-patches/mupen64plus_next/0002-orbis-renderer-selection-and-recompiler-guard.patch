@@ -7,7 +7,7 @@ index 7665666..c9d9d5d 100644
  extern struct device g_dev;
  extern unsigned int r4300_emumode;
 +#ifdef __ORBIS__
-+/* orbis-compat's shared arena. RetroArch/ps4/orbis_exec_mem.c forwards onto it. */
++/* The shared executable-memory arena, from orbis-porting-kit/runtime. */
 +#include <orbis_jit.h>
 +/* RetroArch/ps4/orbis_gl_forward.c - fills the GLES thunk table. */
 +int orbis_gl_resolve(void);

@@ -512,14 +512,28 @@ set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
 set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
 set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)
 
-# ⚠ THE PORTLIBS PREFIX HAS TO BE ON CMAKE_FIND_ROOT_PATH AS WELL AS ON CMAKE_PREFIX_PATH, and
+# ⚠ BOTH REFERENCES ARE DEFAULTED, AND THE ONE THAT WAS NOT KILLED THE WHOLE SWEEP. This heredoc is
+# unquoted, so every dollar-brace in it expands in THIS shell, under \`set -u\` from line 93 - and an
+# undefaulted reference to the portlibs prefix, on a machine that has never run \`cmake --install\`,
+# aborts the script before a single core is attempted: "ORBIS_PORTLIBS_DIR: unbound variable", a
+# zero-byte toolchain file, exit 1.
+#
+# ⚠ AND THIS PARAGRAPH IS WHY IT IS SPELLED OUT IN WORDS. Written with the braces in it, the comment
+# EXPLAINING that everything here expands was itself expanded, and bash answered "bad substitution" -
+# a comment inside an unquoted heredoc is not a comment to the shell, it is text with substitutions in
+# it. Measured 2026-09-20, one edit after the defect this paragraph describes.
+# That is the exact case the commit introducing it promised to support, and the empty-file guard below
+# caught the symptom while blaming backticks. Measured by review on 2026-09-20 against an SDK tree with
+# portlibs/ removed.
+#
+# ⚠ THE PREFIX HAS TO BE ON CMAKE_FIND_ROOT_PATH AS WELL AS ON CMAKE_PREFIX_PATH, and
 # leaving it off the first is indistinguishable from not installing it. MODE_PACKAGE is ONLY above,
 # which is deliberate - a package found outside the sysroot would be this desktop's - and ONLY means
 # find_package() searches the re-rooted prefixes and nothing else. A prefix named on CMAKE_PREFIX_PATH
 # but absent from CMAKE_FIND_ROOT_PATH is therefore never looked in, and find_package(SDL2 CONFIG)
 # reports exactly what it reports when the package does not exist. Measured by the same trap in the
 # kit's toolchain file on 2026-09-20; the estimate there was "+2 lines" and it was three.
-set(CMAKE_PREFIX_PATH  "${ORBIS_PORTLIBS_DIR}")
+set(CMAKE_PREFIX_PATH  "${ORBIS_PORTLIBS_DIR:-}")
 set(CMAKE_FIND_PACKAGE_PREFER_CONFIG TRUE)
 EOF
 
@@ -1435,7 +1449,18 @@ for core in "${CORES[@]}"; do
     # the host leaking into a decision that belongs to the target. A variable on make's command line
     # overrides `ARCH = $(shell ...)` inside the Makefile, which is why it goes here and not in
     # core_make_flags() - a core that wants something else can still override it there.
-    ( cd "$bdir" && capped make -f "${makefile:-Makefile}" platform=unix ARCH=x86_64 HAVE_CDROM=0 $makeflags \
+    # ⚠ AND TWO CORES MUST NOT BE TOLD. mame and hbmame do `ifneq ($(ARCH),) ... ARCH :=` with the
+    # comment "GENIE makefiles use this variable for something else, unset if set" (mame.mk:48-55,
+    # hbmame.mk:48-55, and mame.mk:20 exports it). A variable given on make's command line CANNOT be
+    # cleared by an assignment inside the makefile - proved with a two-file reproduction: `make
+    # ARCH=x86_64` prints x86_64 in the outer make AND the sub-make after `ARCH :=` has run. So the
+    # value we set to fix nasm's output format would leak into MAME's GENie build as compiler flags,
+    # in cores that were building correctly before, because ARCH was unset here and that block never
+    # ran. mame2016 is safe - mame2016.mk:325 passes ARCH="" on its own sub-make line.
+    _arch_flag="ARCH=x86_64"
+    case "$core" in mame|hbmame) _arch_flag="" ;; esac
+    # shellcheck disable=SC2086
+    ( cd "$bdir" && capped make -f "${makefile:-Makefile}" platform=unix $_arch_flag HAVE_CDROM=0 $makeflags \
           CC="$CC_ORBIS" CXX="$CXX_ORBIS" AR=llvm-ar -k -j"$JOBS" ) >"$WORK/$core.log" 2>&1
     rc=$?
   fi
