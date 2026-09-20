@@ -1353,7 +1353,25 @@ for core in "${CORES[@]}"; do
   else
     # $makeflags is a list of make variables and must word-split - hence the disable below.
     # shellcheck disable=SC2086
-    ( cd "$bdir" && capped make -f "${makefile:-Makefile}" platform=unix HAVE_CDROM=0 $makeflags \
+    # ⚠ ARCH IS TOLD, NOT ASKED, AND WITHOUT THIS THE HOST DECIDES THE TARGET. Core Makefiles read
+    # `ARCH = $(shell uname -m)` (mupen64plus_next/Makefile:63 is one) and then key real build
+    # decisions off it. On an x86_64 Linux runner the answer happens to match the target and nothing
+    # shows; on an Apple Silicon Mac it is arm64, and two cores break in two different ways:
+    #
+    #   mupen64plus_next  its `ifeq ($(ARCH), x86_64)` arm never fires, so ASFLAGS stays at the
+    #                     32-bit default and nasm refuses the 64-bit dynarec assembly outright:
+    #                     "linkage_x64.asm:162: error: instruction not supported in 32-bit mode".
+    #   pcsx_rearmed      libchdr turns on -DZ7_LZMA_DEC_OPT and adds Asm/arm64/LzmaDecOpt.o for
+    #                     aarch64 (Makefile:339-341), which removes LZMA's C decoder in favour of
+    #                     an arm64 object nothing assembles for this target:
+    #                     "undefined symbol: LzmaDec_DecodeReal_3".
+    #
+    # Both measured 2026-09-20 on this host with nasm 3.02 installed, so neither was a missing
+    # assembler. This is the same family as flycast baking the host's page size into a cross build:
+    # the host leaking into a decision that belongs to the target. A variable on make's command line
+    # overrides `ARCH = $(shell ...)` inside the Makefile, which is why it goes here and not in
+    # core_make_flags() - a core that wants something else can still override it there.
+    ( cd "$bdir" && capped make -f "${makefile:-Makefile}" platform=unix ARCH=x86_64 HAVE_CDROM=0 $makeflags \
           CC="$CC_ORBIS" CXX="$CXX_ORBIS" AR=llvm-ar -k -j"$JOBS" ) >"$WORK/$core.log" 2>&1
     rc=$?
   fi
