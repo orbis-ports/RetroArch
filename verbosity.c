@@ -227,21 +227,85 @@ void retro_main_log_file_deinit(void)
  * comment in verbosity.h. `fp` is stderr until a log FILE is actually opened, and
  * stderr on a GoldHEN console is sceKernelDebugOutText - 8-15 ms of blocked calling
  * thread per line, which is the channel this port must not put RARCH_LOG on. So the
- * file write happens only when there really is a file (initialized), and the line
- * itself goes to the PS4 sink, which sends a UDP datagram and nothing else. */
+ * file write happens only when there really is a file (initialized).
+ *
+ * ⚠ AND IT IS NOW THE ONLY WRITE FOR AN ORDINARY LINE. Until 2026-09-20 this ran in
+ * parallel with a UDP datagram to a receiver on the dev host, and that datagram was
+ * the channel anybody actually read - this file was the copy nobody had turned on
+ * (DEFAULT_LOG_TO_FILE was false and no port-side default overrode it, so on a stock
+ * console there was NO file at all). The datagram is deleted and the file is the
+ * default; frontend_orbis_init opens it before the config is even loaded.
+ *
+ * ⚠ WHICH MEANS IT NEEDS A BOUND, BECAUSE THERE IS AN fflush PER LINE AND /data IS A
+ * CONSOLE'S HDD. Two numbers, stated rather than implied:
+ *
+ *    ORBIS_LOG_CAP_BYTES   8 MiB   one file
+ *    one rotation          retroarch.log -> retroarch.log.1, so at most 16 MiB, ever
+ *
+ * 8 MiB is roughly 100k lines at the ~80 bytes an [INFO] line of this port measures.
+ * The 2026-08-30 capture was 14252 lines for a 137 s run, so one file holds about ten
+ * runs and a core has to be pathological to rotate twice in one.
+ *
+ * ONE ROTATION RATHER THAN TRUNCATE-WHEN-FULL because the two things a reader wants are
+ * at opposite ends of the file: the build banner and the driver's capabilities are in
+ * the first kilobyte, the crash is in the last, and a cap that discarded either end
+ * would discard the half the run was captured for. RetroArch already truncates the log
+ * on launch (retro_main_log_file_init, append=false on the first call), so this bounds
+ * a SESSION; the truncate bounds the history. */
+#define ORBIS_LOG_CAP_BYTES (8 * 1024 * 1024)
+
+/* Bytes written to the current file. Not ftell(): this is an ordinary global counter and
+ * costs nothing, while ftell on a stream that is fflushed per line is a question for the
+ * C library about a number we already know. */
+static unsigned long orbis_log_bytes;
+
+/* ⚠ THE PATH COMES FROM THE OVERRIDE, WHICH IS WHY THE FRONTEND SETS ONE. rarch_log_file_init
+ * builds the path into a local and keeps none of it; override_path is the only copy of it this
+ * file retains. frontend_orbis_init calls rarch_log_file_set_override() unconditionally on this
+ * platform, so override_active is always true here - but the rotation is skipped rather than
+ * guessed if it ever is not, because renaming a file whose name we inferred is worse than a log
+ * that grows. */
+static void orbis_log_rotate(void)
+{
+   char rotated[PATH_MAX_LENGTH];
+
+   if (!main_verbosity_st.override_active || !main_verbosity_st.override_path[0])
+      return;
+
+   retro_main_log_file_deinit();
+
+   snprintf(rotated, sizeof(rotated), "%s.1", main_verbosity_st.override_path);
+   /* Best effort. A rename that fails leaves the old file in place and the reopen below
+    * truncates it, which loses the older half - the alternative is a file that grows
+    * without limit, and this is the one that was chosen. */
+   remove(rotated);
+   rename(main_verbosity_st.override_path, rotated);
+
+   retro_main_log_file_init(main_verbosity_st.override_path, false);
+   orbis_log_bytes = 0;
+}
+
 static void orbis_log_to_file(const char *tag_v, const char *fmt, va_list ap)
 {
    FILE *fp = main_verbosity_st.fp;
 
    if (main_verbosity_st.initialized && fp)
    {
-      /* va_copy: the caller still needs `ap` for the PS4 sink afterwards. */
+      int n;
+      /* va_copy: the caller may still need `ap` for the klog sink afterwards. */
       va_list ap_file;
       va_copy(ap_file, ap);
-      fprintf(fp, "%s ", tag_v);
-      vfprintf(fp, fmt, ap_file);
+      n  = fprintf(fp, "%s ", tag_v);
+      n += vfprintf(fp, fmt, ap_file);
       va_end(ap_file);
       fflush(fp);
+
+      /* Counted after the write rather than before it, so a line is never split across
+       * the two files: the cap is a bound on the file, not on the line that crosses it. */
+      if (n > 0)
+         orbis_log_bytes += (unsigned long)n;
+      if (orbis_log_bytes >= ORBIS_LOG_CAP_BYTES)
+         orbis_log_rotate();
    }
 }
 
@@ -249,6 +313,10 @@ void RARCH_ERR_V(const char *tag, const char *fmt, va_list ap)
 {
    const char *tag_v = tag ? tag : FILE_PATH_LOG_ERROR;
    orbis_log_to_file(tag_v, fmt, ap);
+   /* ⚠ AND klog AS WELL, WHICH IS THE ONE THING WORTH 8-15 ms. The file write above has
+    * already reached the kernel, but only for a process that got as far as making it;
+    * sceKernelDebugOutText has returned by the time it returns. Bounded - 9 [ERROR] lines
+    * in the 23:26 run of the 2026-08-30 capture, 0 in the 23:44 run. */
    ps4_rarch_err_v(tag_v, NULL, fmt, ap);
 }
 #endif
@@ -256,9 +324,13 @@ void RARCH_ERR_V(const char *tag, const char *fmt, va_list ap)
 void RARCH_LOG_V(const char *tag, const char *fmt, va_list ap)
 {
 #if defined(ORBIS)
+   /* ⚠ ONE SINK, NOT TWO. This called ps4_rarch_log_v() as well until 2026-09-20, because
+    * that was the UDP datagram and this file was the copy nobody had switched on. With the
+    * datagram gone, ps4_rarch_log_v() writes orbis-compat's own log file - so calling both
+    * would put every RARCH_LOG line into two files on /data for no reader's benefit.
+    * RARCH_ERR_V still calls into ps4/ because what it wants there is klog. */
    const char *tag_v = tag ? tag : FILE_PATH_LOG_INFO;
    orbis_log_to_file(tag_v, fmt, ap);
-   ps4_rarch_log_v(tag_v, NULL, fmt, ap);
 #elif defined(_XBOX1) || defined(__WINRT__)
    char buffer[256];
    int _len;

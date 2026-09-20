@@ -78,6 +78,34 @@
 #define CORE_INFO_PATH USER_PATH
 #define CORE_PATH USER_PATH
 
+/* ⚠ THE PORT'S LOG, AND IT IS ON BY DEFAULT HERE BECAUSE NOTHING ELSE TURNS IT ON.
+ *
+ * RetroArch's log-to-file is a setting, `log_to_file`, and its default was
+ * DEFAULT_LOG_TO_FILE = false in config.def.h with no platform arm and no override
+ * anywhere in this tree - established by reading that define and by grepping the whole
+ * checkout for a second definition of it, of which there is none. So on a console with a
+ * fresh retroarch.cfg there was no log file at all, and every line this port produced was
+ * read out of the UDP capture instead. With that datagram deleted on 2026-09-20, the file
+ * is the only channel left for an ordinary line, so it has to be started here.
+ *
+ * ⚠ FLAT IN /data, NOT UNDER USER_PATH, so that one directory listing answers "where are
+ * the logs" for good. /data already holds retroarch-watchdog.log (ps4/orbis_watchdog.c),
+ * retroarch-stderr.log (below) and orbis-abort.log (orbis-compat), and scripts/ps4/logs.sh
+ * fetches every /data entry matching *.log* in one pass. A log under /data/retroarch/
+ * would be the one nobody remembered to ask for.
+ *
+ * ⚠ AND IT IS STARTED BEFORE THE CONFIGURATION IS LOADED, which is the point of doing it
+ * with rarch_log_file_init() here rather than only with the default in config.def.h.
+ * retroarch.c calls rarch_log_file_init() after config_load(), so everything this frontend
+ * driver and orbis-compat's interposers say during early boot - the anchor root, the env
+ * files, the memory baseline, the whole reason a console run is being read at all - would
+ * have been said before the file existed. The override path set alongside it is what
+ * rarch_log_file_init() picks up later, so the post-config call finds the same file already
+ * open, sees nothing to change, and returns; if an operator has put log_to_file = false in
+ * retroarch.cfg, that same call stops the logging, which is the right answer to a setting
+ * they went out of their way to write. */
+#define ORBIS_LOG_PATH "/data/retroarch.log"
+
 static char eboot_path[512]     = {0};
 
 static enum frontend_fork orbis_fork_mode = FRONTEND_FORK_NONE;
@@ -425,7 +453,10 @@ static void frontend_orbis_init(void *data)
 {
    /* First thing the port does: bring up the log channel and read the run config.
     * ps4_log() and the termination policy both answer out of this call. */
-   /* ⚠ THE NAME SAYS WHICH OF THE TWO PACKAGES BOOTED, and it is the first line in the netlog.
+   /* ⚠ THE NAME SAYS WHICH OF THE TWO PACKAGES BOOTED, and it is the first line of the log -
+    * and it also names the file orbis-compat writes, /data/orbis-<app>.log, which is a second
+    * and separate file from ORBIS_LOG_PATH above: that one is RARCH_LOG, this one is the
+    * overlay's own channel for its interposers and crash handlers. logs.sh fetches both.
     * The GLES and desktop-GL eboots are the same frontend built twice and are otherwise
     * indistinguishable in a log - same version, same stamp when built from the same commit - so
     * a run reported against the wrong one is a whole session spent explaining the wrong binary. */
@@ -499,6 +530,19 @@ static void frontend_orbis_init(void *data)
    sceSystemServiceHideSplashScreen();
 
    verbosity_enable();
+
+   /* After verbosity_enable(), because rarch_log_file_init() is the only thing that opens
+    * the file and retroarch.c only ever calls it when verbosity is on - a log switched on
+    * here and then found switched off there would be the kind of half-working channel this
+    * port has already paid for twice. */
+   rarch_log_file_set_override(ORBIS_LOG_PATH);
+   rarch_log_file_init(true, false, NULL);
+   if (is_logging_to_file())
+      RARCH_LOG("[PS4] log -> %s (8 MiB, one rotation to %s.1)\n",
+            ORBIS_LOG_PATH, ORBIS_LOG_PATH);
+   else
+      ps4_log("log: could not open %s - RARCH_LOG lines have nowhere to go this run",
+            ORBIS_LOG_PATH);
 
    ps4_log("frontend up, build %s", PS4_APP_STAMP);
 }

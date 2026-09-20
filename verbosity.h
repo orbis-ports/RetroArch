@@ -43,6 +43,11 @@
  * setting. So ORBIS keeps the real functions and only the SINK inside RARCH_LOG_V /
  * RARCH_ERR_V changes - see the ORBIS arm in verbosity.c.
  *
+ * ⚠ AND SINCE 2026-09-20 THAT SINK IS A FILE ON /data AND NOT A UDP DATAGRAM. The
+ * measurement above is unchanged and is still the whole reason klog is off this path;
+ * what changed is where the cheap channel goes. A file needs no receiver running on a
+ * dev host before the title starts, which is what the datagram kept costing.
+ *
  * The include stays because the files under ps4/ call ps4_rarch_err() directly through it. */
 #ifdef ORBIS
 #include "ps4/ps4_log.h"
@@ -176,10 +181,11 @@ void RARCH_ERR(const char *fmt, ...);
 #define RARCH_WARN_V RARCH_LOG_V
 
 #ifdef ORBIS
-/* ⚠ NOT AN ALIAS OF RARCH_LOG_V ON THIS PLATFORM. RARCH_LOG_V writes UDP only; the
- * error channel additionally pays for klog, because a line describing a process about
- * to die cannot go out over a datagram alone (ps4/ps4_log.h). Everything else -
- * DBG/LOG/WARN/LOG_OUTPUT - stays on RARCH_LOG_V and stays off klog. */
+/* ⚠ NOT AN ALIAS OF RARCH_LOG_V ON THIS PLATFORM. RARCH_LOG_V writes the log file only;
+ * the error channel additionally pays for klog, because a line describing a process about
+ * to die cannot go out over the cheap channel alone - the write reaches the kernel per
+ * line, but the process still has to get as far as making it (ps4/ps4_log.h). Everything
+ * else - DBG/LOG/WARN/LOG_OUTPUT - stays on RARCH_LOG_V and stays off klog. */
 void RARCH_ERR_V(const char *tag, const char *fmt, va_list ap);
 #else
 #define RARCH_ERR_V RARCH_LOG_V

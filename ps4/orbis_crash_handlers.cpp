@@ -34,9 +34,11 @@
  * and changed nothing observable: no "crash handlers installed" at boot and no "fatal: signal" on
  * a real SIGSEGV, because both lines were being written to a null sink.
  *
- * ⚠ AND THE FATAL SINK IS klog, NOT THE UDP ONE, ON PURPOSE. ps4_rarch_log_v is UDP-only, and a
- * datagram from a process the kernel is about to kill may never leave the machine - which is the
- * exact reason orbis_log.h separates the two. ps4_rarch_err_v writes klog as well: it costs 8-15 ms
+ * ⚠ AND THE FATAL SINK IS klog, NOT THE CHEAP ONE, ON PURPOSE. ps4_rarch_log_v writes
+ * orbis-compat's log file and nothing else (it was UDP-only until 2026-09-20), and a
+ * cheap write from a process the kernel is about to kill may never happen at all - the datagram
+ * this used to be might never leave the machine, and the file write it is now still needs the
+ * process to reach it. Either way that is the exact reason orbis_log.h separates the two. ps4_rarch_err_v writes klog as well: it costs 8-15 ms
  * a line, and a dying process can afford that once.
  *
  * SPDX-License-Identifier: MIT

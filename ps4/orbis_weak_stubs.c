@@ -71,8 +71,8 @@ __attribute__((weak)) int glsm_ctl(int state, void *data)
  * scratch every run and saw the truth first.
  *
  * Pulling in the real ones is not an option: verbosity.o needs frontend_driver_attach_console and
- * would drag the frontend's driver into every core. These discard instead - a core has no netlog
- * socket and no verbosity state to log through, and the messages are about the FRONTEND loading
+ * would drag the frontend's driver into every core. These discard instead - a core has no log file
+ * of its own and no verbosity state to log through, and the messages are about the FRONTEND loading
  * modules, which is not something a core does. */
 void RARCH_LOG(const char *fmt, ...);
 void ps4_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));

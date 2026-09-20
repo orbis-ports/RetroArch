@@ -13,9 +13,10 @@
  * process lives. This thread samples a phase word that the main loop stores as it crosses
  * each boundary, and says out loud which boundary it did not come back from.
  *
- * ⚠ IT SPEAKS THROUGH RARCH_ERR ON PURPOSE, which on this port is klog AND UDP (see
- * ps4/ps4_log.h). A hung process may have a netlog nobody is draining; klog has already
- * written by the time the call returns. The 8-15 ms that costs is paid once every ten seconds
+ * ⚠ IT SPEAKS THROUGH RARCH_ERR ON PURPOSE, which on this port is the log file AND klog (see
+ * ps4/ps4_log.h). A hung process may be one whose log file nobody fetches until afterwards -
+ * and, before 2026-09-20, one whose netlog nobody was draining; klog has already written by the
+ * time the call returns. The 8-15 ms that costs is paid once every ten seconds
  * and only while the frontend is already frozen, which is a frame budget that has stopped
  * mattering.
  *
@@ -45,14 +46,17 @@
 /* ⚠ EVERY LINE THIS FILE PRINTS GOES TO A FILE ON THE CONSOLE AS WELL, AND THAT IS NOT BELT AND
  * BRACES. Twice on 2026-08-31 a diagnostic ran correctly and was lost: the glcore build's Mesa log
  * was being truncated by the other eboot, and a whole run's watchdog output vanished because the
- * maintainer's log receiver had disconnected - the netlog and the klog capture come from one
- * script, so losing it loses both. A watchdog that only speaks to a listener is a watchdog for the
- * runs that did not need one.
+ * maintainer's log receiver had disconnected - the netlog and the klog capture came from one
+ * script, so losing it lost both. A watchdog that only speaks to a listener is a watchdog for the
+ * runs that did not need one. That second failure is what the whole port learnt from on
+ * 2026-09-20: there is no receiver any more and RARCH_LOG writes /data/retroarch.log. This file
+ * keeps its own small file anyway, because a fact worth a run is worth not having to find inside
+ * 8 MiB of ordinary log.
  *
  * orbis_report writes sceKernelDebugOutText first and then /data/retroarch-abort.log, synchronously.
  * It costs 8-15 ms a line, which is why this file is the only place it is used outside a crash: every
  * line here is an anomaly, rate-limited to one per five seconds at worst. RARCH_ERR stays alongside
- * it so the netlog still carries them when somebody is listening. */
+ * it so the line is in the ordinary log too, in the order the rest of the run happened in. */
 static void wd_to_file(const char *fmt, ...)
 {
    /* ⚠ fopen/append, NOT orbis_report: that lives in the core-support archive and carries
@@ -73,10 +77,11 @@ static void wd_to_file(const char *fmt, ...)
 
 #include "../verbosity.h"
 
-/* ⚠ FOR THE ONE-OFF FACTS A RUN IS WORTHLESS WITHOUT, AND WHICH RARCH_LOG DOES NOT PUT ON DISK.
+/* ⚠ FOR THE ONE-OFF FACTS A RUN IS WORTHLESS WITHOUT.
  *
- * RARCH_LOG on this port goes to klog and the netlog, and both need a listener. A whole run's
- * evidence has already been lost that way once. A line that answers "which context did we get" or
+ * RARCH_LOG on this port used to go to klog and the netlog, both of which needed a listener, and a
+ * whole run's evidence was lost that way once. It writes /data/retroarch.log since 2026-09-20, so
+ * this is no longer the only line on disk - it is the line in the SMALL file on disk. A line that answers "which context did we get" or
  * "which driver is this" is worth the 8-15 ms it costs, because a run that does not carry it has to
  * be repeated. Call it for facts, not for events: this is not a logging channel. */
 void orbis_watchdog_note(const char *fmt, ...)

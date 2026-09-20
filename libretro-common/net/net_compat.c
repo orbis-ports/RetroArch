@@ -750,11 +750,17 @@ failure:
     *
     * ⚠ THE RETURN VALUE IS DELIBERATELY NOT FATAL. sceNetInit() answers with a negative SCE
     * code when the stack is ALREADY up, and this SDK's orbis/Net.h names no constant for
-    * that case - it declares `int32_t sceNetInit();` and nothing else. The log channel
-    * (orbis-compat/optional/orbis_netlog.cpp) calls sceNetInit() during early boot and then
-    * sends datagrams successfully on hardware, so by the time RetroArch reaches here the
-    * second call is the expected one. Treating its error as failure would turn the proven
-    * path into the broken one.
+    * that case - it declares `int32_t sceNetInit();` and nothing else. Until 2026-09-20 the
+    * log channel (orbis-compat/optional/orbis_netlog.cpp) called sceNetInit() during early
+    * boot and then sent datagrams successfully on hardware, so by the time RetroArch reached
+    * here the second call was the expected one and treating its error as failure would have
+    * turned the proven path into the broken one.
+    *
+    * ⚠ THAT FILE IS DELETED - the log is a file on /data now - so this is the first and only
+    * caller of sceNetInit() on this platform. That makes success MORE likely here, not less,
+    * and changes nothing about why the value must still not be fatal: the code for "already
+    * up" is still unnameable, and a console where something else brought the stack up would
+    * fail here for no reason.
     *
     * ⚠ NO sceNetCtl WAIT. The PS3 and Vita arms above poll for an IP because their stacks
     * come up with the title. Here the system is already associated before the application

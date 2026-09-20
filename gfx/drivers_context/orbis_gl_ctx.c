@@ -313,10 +313,13 @@ static bool gfx_ctx_orbis_gl_set_video_mode(void *data,
    {
       const GLubyte *ver  = glGetString(GL_VERSION);
       const GLubyte *slv  = glGetString(GL_SHADING_LANGUAGE_VERSION);
-      /* ⚠ orbis_watchdog_note, NOT RARCH_LOG: this one goes on disk. RARCH_LOG reaches klog and the
-       * netlog, both of which need a listener, and the run of 2026-08-31 that was supposed to
-       * confirm GL 4.6 could not be read afterwards because nobody was listening. Which context the
-       * driver actually gave us decides how every other number in that run is read. */
+      /* ⚠ orbis_watchdog_note, NOT RARCH_LOG, AND THE REASON HAS CHANGED SHAPE. It was that
+       * RARCH_LOG reached klog and the netlog, both of which needed a listener, and the run of
+       * 2026-08-31 that was supposed to confirm GL 4.6 could not be read afterwards because
+       * nobody was listening. Since 2026-09-20 RARCH_LOG goes to /data/retroarch.log, so this
+       * line would survive either way. It stays because /data/retroarch-watchdog.log is the
+       * small file of facts that decide how every other number in a run is read, and a fact
+       * worth that is worth not having to find inside 8 MiB of log. */
       orbis_watchdog_note("[PS4] GL context is: %s | GLSL %s",
             ver ? (const char*)ver : "(null)",
             slv ? (const char*)slv : "(null)");

@@ -10,8 +10,10 @@
 #include "ps4_log.h"
 
 /* One line at a time, and never more than this. RetroArch's own log lines are bounded
- * well below it; a core's need not be, and a datagram that does not fit is worth
- * truncating rather than growing a buffer on a stack whose size this console decides. */
+ * well below it; a core's need not be, and a line that does not fit is worth truncating
+ * rather than growing a buffer on a stack whose size this console decides. (It was a
+ * datagram's payload limit before 2026-09-20; the number stayed because the argument for
+ * a bounded stack buffer never depended on the transport.) */
 #define PS4_LOG_LINE_MAX 512
 
 /* ⚠ ONE WRITER AT A TIME, BECAUSE THERE IS MORE THAN ONE THREAD NOW. Since audio got a
@@ -86,18 +88,19 @@ static slock_t *ps4_log_lock_get(void)
 /* ⚠ THE FATAL BRANCH CALLS ps4_log_fatal, NOT ps4_log, AND THE DIFFERENCE IS THE WHOLE POINT
  * OF THIS FILE.
  *
- * The two names read as "the careful one" and "the cheap one", and ps4_app.h still describes
+ * The two names read as "the careful one" and "the cheap one", and ps4_app.h once described
  * them that way - "Tagged \"[<app>] ...\" line on BOTH channels" over ps4_log. That stopped
- * being true when orbis-compat introduced klogWanted(). In optional/ps4_app.cpp today:
+ * being true when orbis-compat introduced klogWanted(). In optional/ps4_app.cpp:
  *
- *     static void ps4_vlog(...)      { netLine(buf); if (klogWanted()) sceKernelDebugOutText(...); }
- *     void        ps4_log_frame(...) { netLine(buf); if (klogWanted()) sceKernelDebugOutText(...); }
+ *     static void ps4_vlog(...)      { fileLine(buf); if (klogWanted()) sceKernelDebugOutText(...); }
+ *     void        ps4_log_frame(...) { fileLine(buf); if (klogWanted()) sceKernelDebugOutText(...); }
  *
- * - the same two statements, and klogWanted() is `s_frameKlog || orbis_netlog_ready()==0`,
- * which is FALSE on any console whose netlog came up. So both branches of this function were
- * the SAME CHANNEL, and the table at the top of ps4_log.h described nothing - one layer below
- * where it described nothing the first time, and for the same reason: a contract stated in a
- * comment and enforced by nobody.
+ * - the same two statements, and klogWanted() is `s_frameKlog || fileReady()==0`, which is
+ * FALSE on any console where the log file opened (and was `orbis_netlog_ready()==0`, false on
+ * any console whose netlog came up, when the cheap channel was a datagram). So both branches of
+ * this function were the SAME CHANNEL, and the table at the top of ps4_log.h described nothing -
+ * one layer below where it described nothing the first time, and for the same reason: a contract
+ * stated in a comment and enforced by nobody.
  *
  * ⚠ MEASURED, NOT REASONED. The 2026-08-30 capture pair carries a real SIGSEGV at 23:27:04:
  *
@@ -108,10 +111,11 @@ static slock_t *ps4_log_lock_get(void)
  * enough for the datagrams to leave. A process the kernel actually kills does not grant that,
  * which is the exact scenario ps4_log.h's two-channel split exists for.
  *
- * ps4_log_fatal writes sceKernelDebugOutText FIRST and unconditionally, then the netlog. It
+ * ps4_log_fatal writes sceKernelDebugOutText FIRST and unconditionally, then the file. It
  * costs 8-15 ms a line; the error path is bounded (9 [ERROR] lines in the 23:26 run of that
  * same capture, 0 in the 23:44 run, plus 4-6 lines of dump) and a dying process can afford it.
- * RARCH_DBG/LOG/WARN/LOG_OUTPUT stay on ps4_log_frame and stay off klog. */
+ * The cheap branch stays on ps4_log_frame and stays off klog - it has one caller left,
+ * ps4/orbis_crash_handlers.c, because verbosity.c writes RARCH_LOG straight to its own file. */
 static void ps4_log_emit(const char *line, bool fatal_channel)
 {
    slock_t *lock = ps4_log_lock_get();

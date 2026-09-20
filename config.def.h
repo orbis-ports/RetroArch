@@ -1093,7 +1093,19 @@
 #define DEFAULT_CONFIRM_CLOSE true
 #define DEFAULT_CONFIRM_RESET true
 
+/* ⚠ TRUE ON THIS CONSOLE, AND IT WAS FALSE UNTIL 2026-09-20 - established by reading it
+ * here and by grepping the tree for a second definition, of which there is none: nothing
+ * under frontend/ or ps4/ overrode it, so a stock console ran with no log file. That was
+ * survivable only because the port also sent every line over UDP. With the UDP sink
+ * deleted, leaving this false would have left the port with no log at all by default,
+ * which is worse than what it had. See frontend/drivers/platform_orbis.c, which also sets
+ * the path and starts the file before the configuration is loaded - this default is what
+ * keeps it on afterwards, and what an operator can turn off in retroarch.cfg. */
+#if defined(ORBIS)
+#define DEFAULT_LOG_TO_FILE true
+#else
 #define DEFAULT_LOG_TO_FILE false
+#endif
 #define DEFAULT_LOG_TO_FILE_TIMESTAMP false
 
 /* Crop overscanned frames. */

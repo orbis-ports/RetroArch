@@ -11,10 +11,12 @@
  * on a plain LAN address, no DNS and no TLS in the way. EACCES from connect() on a fake-signed
  * process is an authority decision, and no amount of correct code above it changes the answer.
  *
- * The log channel has been sending datagrams from this same console since the first session, and
- * it does NOT use these calls - orbis-compat/optional/orbis_netlog.cpp goes through sceNetSocket.
- * So the difference that matters might be sceNet-versus-libkernel rather than UDP-versus-TCP, and
- * that is worth one measurement before anyone writes a wrapper layer on the strength of a guess.
+ * The log channel sent datagrams from this same console from the first session until 2026-09-20,
+ * and it did NOT use these calls - the deleted orbis-compat/optional/orbis_netlog.cpp went through
+ * sceNetSocket. So the difference that matters might be sceNet-versus-libkernel rather than
+ * UDP-versus-TCP, and that is worth one measurement before anyone writes a wrapper layer on the
+ * strength of a guess. ⚠ That evidence is now HISTORICAL: with the netlog deleted there is no
+ * longer a known-good sceNet sender running beside this probe to compare against.
  *
  * This probe tries the same connection twice, once down each path, and prints both answers. It is
  * compiled only under ORBIS_NET_TRACE. */
@@ -50,8 +52,8 @@
 #endif
 
 /* The SDK ships the generic OrbisNetSockaddr (len, family, sa_data[14]) but no
- * OrbisNetSockaddrIn; the AF_INET layout fits inside sa_data. Same shape orbis_netlog.cpp
- * builds for the same reason. */
+ * OrbisNetSockaddrIn; the AF_INET layout fits inside sa_data. Same shape the deleted
+ * orbis_netlog.cpp built, for the same reason. */
 struct probe_sin
 {
    uint8_t  sin_len;

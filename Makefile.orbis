@@ -569,11 +569,17 @@ endif
 
 # ⚠ THE LOG CHANNEL IS ADOPTED BY NAMING ITS SOURCE, which is how orbis-compat/optional
 # is meant to be used: it is POLICY, not correction, so it is deliberately NOT inside
-# liborbis-compat.a. ps4_app.cpp decides that a dying process idles rather than returns
-# and obliges the link to carry -lSceNet; orbis_netlog.cpp is the UDP transport under it.
-# Both register into orbis_log.h's hooks, which is how the overlay's own corrections get
-# a channel without knowing this file exists.
-ORBIS_COMPAT_OBJ := ps4/oc_ps4_app.o ps4/oc_netlog.o ps4/ps4_log.o ps4/ps4_mem.o ps4/ps4_video_out.o
+# liborbis-compat.a. ps4_app.cpp decides that a dying process idles rather than returns,
+# and which file on /data the overlay's own lines land in. It registers into orbis_log.h's
+# hooks, which is how the overlay's corrections get a channel without knowing this file
+# exists.
+#
+# ⚠ ps4/oc_netlog.o WAS ON THIS LINE UNTIL 2026-09-20. It built orbis-compat's
+# optional/orbis_netlog.cpp, the UDP transport under the log channel, and both that file and
+# its header are deleted - the log is a file on /data now. Nothing here links -lSceNet for
+# logging any more; libretro-common/net/net_compat.c is what calls sceNetInit() on this
+# platform, and it is the only caller left.
+ORBIS_COMPAT_OBJ := ps4/oc_ps4_app.o ps4/ps4_log.o ps4/ps4_mem.o ps4/ps4_video_out.o
 
 # ⚠ APPENDED AFTER THE := ABOVE, for the fourth time in this file and the same reason
 # every time: a `+=` that runs before the assignment it means to extend is thrown away.
@@ -590,13 +596,12 @@ ifneq ($(filter 1,$(HAVE_OPENGLES) $(HAVE_OPENGL_CORE)),)
 endif
 OBJ += $(ORBIS_COMPAT_OBJ)
 
-# Where the datagrams go, and what the first log line says the console is running.
-# scripts/ps4/logs.sh in orbis-compat binds this port.
-PS4_NETLOG_HOST ?= 192.168.100.1
-PS4_NETLOG_PORT ?= 18194
+# What the first log line says the console is running. PS4_NETLOG_HOST and PS4_NETLOG_PORT
+# were defined here too until 2026-09-20 and are gone with the UDP sink they aimed; where the
+# log goes is now a path on /data, chosen at run time (ORBIS_APP_LOG in /data/orbis-env.txt)
+# rather than compiled in, so there is nothing left for a build to configure about it.
 PS4_APP_STAMP   := $(shell date -u '+%Y-%m-%d %H:%M') $(shell git rev-parse --short HEAD 2>/dev/null)$(shell git diff --quiet 2>/dev/null || echo -dirty)
-OC_DEFINES      := -DNETLOG_HOST='"$(PS4_NETLOG_HOST)"' -DNETLOG_PORT=$(PS4_NETLOG_PORT) \
-                   -DPS4_APP_BUILD_STAMP='"$(PS4_APP_STAMP)"'
+OC_DEFINES      := -DPS4_APP_BUILD_STAMP='"$(PS4_APP_STAMP)"'
 
 DEFINES += -DRARCH_INTERNAL -DRARCH_CONSOLE -DHAVE_FILTERS_BUILTIN
 
@@ -825,10 +830,6 @@ ps4/oc_vkloader.o: $(ORBIS_VKLOADER_DIR)/vkloader.c
 ps4/oc_vkthunks.o: $(ORBIS_VKLOADER_DIR)/vkthunks.c
 	@$(if $(Q), $(shell echo echo CC $<),)
 	$(Q)$(CC) $(CFLAGS) -c $(OBJOUT)$@ $<
-
-ps4/oc_netlog.o: $(ORBIS_COMPAT_DIR)/optional/orbis_netlog.cpp
-	@$(if $(Q), $(shell echo echo CXX $<),)
-	$(Q)$(CXX) $(CXXFLAGS) $(OC_DEFINES) -c $(OBJOUT)$@ $<
 
 $(ORBIS_COMPAT_LIB):
 	$(error orbis-compat is not built: no $(ORBIS_COMPAT_LIB). Run ./build.sh in $(ORBIS_COMPAT_DIR).)
