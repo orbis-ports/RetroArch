@@ -35,7 +35,8 @@
  *
  * Everything this file used to explain - why not mmap, why read-write at map time and execute only
  * afterwards, why a granted protection is proved by executing six bytes rather than read back, the
- * 16 KiB granule and the outward rounding - is in orbis-compat/include/orbis_jit.h, which is where
+ * 16 KiB granule and the outward rounding - is in orbis-porting-kit/runtime/include/orbis_jit.h
+ * (orbis-compat/include/ until 2026-09-20), which is where
  * it belongs and where it is not the fourth copy.
  *
  * SPDX-License-Identifier: MIT
