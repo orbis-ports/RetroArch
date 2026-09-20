@@ -585,7 +585,7 @@ fi
 
 # ⚠ AN ARCHIVE, AND FOR THE OPPOSITE REASON TO THE ONE ABOVE. The weak stubs must be present
 # unconditionally; these must NOT be. orbis_gl_forward.c defines a hundred and forty-two GL and EGL
-# entry points and orbis_exec_mem.c defines four, and a core that references neither has no
+# entry points, and a core that references none of them has no
 # business carrying them. Archive members are pulled only for symbols still undefined, so each core
 # takes exactly what it asked for and nothing else.
 #
@@ -593,14 +593,14 @@ fi
 # glsm calls glBindFramebuffer because it means to. See ps4/orbis_gl_forward.c, which forwards to
 # the frontend's context rather than answering itself.
 #
-# ⚠ orbis_exec_mem.c IS DOWN TO FORWARDS AND IS WAITING TO BE DELETED. Every executable-memory
-# caller in the kit's patch registry moved to <orbis_jit.h> on 2026-09-19 and gets orbis_jit_* from
-# liborbis-runtime.a below, needing nothing from this archive. (It came out of -lorbis-compat until
-# 2026-09-20, when the arena left the overlay for the kit's runtime roof: seven orbis_jit_* names and
-# no libc name is a library, not a correction, and the overlay is force-loaded into everything.) Two callers outside that
-# registry still spell the old names - ps4/core-patches/mupen64plus_next/0002 and Panda3DS's
-# shader_rec_emitter_x64.cpp, which arrives through trident - so the four forwards stay until those
-# two say orbis_jit_* instead. That file's header carries the same note.
+# ⚠ orbis_exec_mem.c IS GONE, DELETED 2026-09-20, and this paragraph is its obituary because the
+# shape is worth keeping. It was a hand-rolled executable-memory arena in a frontend's tree with no
+# header, which a game emulator four submodules away had to declare `extern "C"` to use - so a PS4
+# build of Panda3DS linked only inside this harness, against whichever of two hand-rolled arenas
+# this tree happened to carry. Every caller now includes <orbis_jit.h> and takes orbis_jit_* from
+# liborbis-runtime.a: the kit's patch registry on 2026-09-19, then mupen64plus_next/0002 and
+# Panda3DS's shader_rec_emitter_x64.cpp on 2026-09-20. The file spent its last day as four forwards
+# onto the thing it used to be.
 #
 # ⚠ AND ITS POSITION ON THE LINK LINE IS LEAD, NOT DECORATION. orbis_abort_report.c does not add a
 # missing symbol - it REPLACES two the toolchain has, abort_message from libc++.a and __assert_fail
@@ -615,7 +615,7 @@ CORE_SUPPORT_LIB="$WORK/liborbis-core-support.a"
 # whose thunk was sitting in the tree. Any source newer than the archive rebuilds it.
 _support_stale=0
 [[ -f "$CORE_SUPPORT_LIB" ]] || _support_stale=1
-for _s in orbis_gl_forward.c orbis_exec_mem.c orbis_abort_report.c orbis_profile.c \
+for _s in orbis_gl_forward.c orbis_abort_report.c orbis_profile.c \
           orbis_thread_atexit.c orbis_cxa_guard.c orbis_cv_fix.cpp; do
   [[ -f "$CORE_SUPPORT_LIB" && "$HERE/$_s" -nt "$CORE_SUPPORT_LIB" ]] && _support_stale=1
 done
@@ -638,7 +638,7 @@ if [[ $_support_stale -eq 1 ]]; then
   # was melonDS's renderer thread and the main thread contending on one static, which is the case
   # guards exist to handle. The number is baked into the PREBUILT libc++.a, so correcting the SDK
   # header fixes nothing; the three entry points have to be defined ahead of it. See that file.
-  for _s in orbis_gl_forward.c orbis_exec_mem.c orbis_abort_report.c orbis_profile.c orbis_thread_atexit.c orbis_cxa_guard.c orbis_cv_fix.cpp; do
+  for _s in orbis_gl_forward.c orbis_abort_report.c orbis_profile.c orbis_thread_atexit.c orbis_cxa_guard.c orbis_cv_fix.cpp; do
     # ⚠ orbis_cv_fix REPLACES A MEMBER OF libc++.a AND SO MUST BE COMPILED THE SAME WAY THE CORES
     # ARE - libc++'s own headers first. It defines std::condition_variable's members, so a
     # different <condition_variable> than the cores see would be a different class.

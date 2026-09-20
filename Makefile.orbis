@@ -183,10 +183,9 @@ endif
 # names orbis::installCrashHandlers - so it goes on the line WITHOUT --whole-archive and only the
 # members something wants are linked. Measured 2026-09-20 with `ld.lld --why-extract` on this exact
 # link: ONE member, orbis_boot.cpp.obj, pulled by ps4/orbis_crash_handlers.o, out of 1099 extractions.
-# Not ime, not data, and NOT jit - ps4/orbis_exec_mem.c is compiled into the CORES' support archive by
-# ps4/build-cores.sh and is not in this executable's object list at all (checked: no ps4/orbis_exec_mem.o
-# in OBJ, and llvm-nm over the linked .elf finds no orbis_jit_* in it). The arena reaches the .prx
-# modules, where it is wanted, and this frontend carries only the crash handler it asked for.
+# Not ime, not data, and NOT jit: nothing in this executable references the arena, and llvm-nm over
+# the linked .elf finds no orbis_jit_* in it. The arena reaches the .prx modules, where the
+# recompilers that want it live, and this frontend carries only the crash handler it asked for.
 #
 # ⚠ BOTH FILES WERE MEMBERS OF liborbis-compat.a UNTIL 2026-09-20 and arrived through
 # --whole-archive, which is why this Makefile never had to name them. orbis-compat/README.md §1.1
@@ -500,9 +499,9 @@ ARCHFLAGS := --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables \
 CLANG_RESOURCE_INC := $(shell $(CC) -print-resource-dir)/include
 
 # ⚠ AND THE KIT'S RUNTIME HEADERS WITH IT. <orbis_jit.h> and <orbis_boot.h> were answered from the
-# overlay's include/ on every command line until 2026-09-20 and are the kit's now; ps4/orbis_exec_mem.c
-# and ps4/orbis_crash_handlers.cpp say `#include <orbis_jit.h>` and `<orbis_boot.h>` unchanged, which
-# is the whole point of putting the directory here rather than editing them.
+# overlay's include/ on every command line until 2026-09-20 and are the kit's now;
+# ps4/orbis_crash_handlers.cpp says `#include <orbis_boot.h>` unchanged, which is the whole point of
+# putting the directory here rather than editing the sources.
 C_INCLUDES   := -isystem $(ORBIS_COMPAT_DIR)/include -isystem $(ORBIS_RUNTIME_DIR)/include \
                 -isystem $(TOOLCHAIN)/include \
                 -isystem $(CLANG_RESOURCE_INC)
