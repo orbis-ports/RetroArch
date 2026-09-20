@@ -223,6 +223,8 @@ void retro_main_log_file_deinit(void)
 
 #if !defined(HAVE_LOGGER)
 #ifdef ORBIS
+/* slock_t, for the file sink's own lock - see orbis_log_lock below. */
+#include <rthreads/rthreads.h>
 /* The one place a log line's destination is decided on this console; see the block
  * comment in verbosity.h. `fp` is stderr until a log FILE is actually opened, and
  * stderr on a GoldHEN console is sceKernelDebugOutText - 8-15 ms of blocked calling
@@ -259,6 +261,40 @@ void retro_main_log_file_deinit(void)
  * C library about a number we already know. */
 static unsigned long orbis_log_bytes;
 
+/* ⚠ THE SINK IS SERIALISED, AND WITHOUT THIS THE ROTATION CLOSES A STREAM ANOTHER THREAD IS
+ * WRITING TO. This port is multi-threaded - ps4/ps4_log.c grew a lock for exactly this reason, one
+ * file over, after a truncated line sent somebody after the wrong bug. Here the stakes are higher
+ * than a spliced line: orbis_log_rotate() calls retro_main_log_file_deinit(), which fcloses the
+ * FILE*, while a second thread is inside fprintf() on the copy it cached from main_verbosity_st.fp
+ * a moment earlier. That is a write through a freed stream, not a garbled one.
+ *
+ * ⚠ CREATED BY COMPARE-EXCHANGE, FOR THE REASONS ps4/ps4_log.c SPELLS OUT AND DOES NOT NEED
+ * REPEATING HERE: `if (!lock) lock = slock_new();` has the race the lock exists to close, an init
+ * hook runs after the first log line on this platform, and pthread_once with a static initialiser
+ * is unverifiable while libc.a leaves pthread_mutex_lock undefined against a musl-shaped
+ * pthread_mutex_t. A leaked slock_t on the losing side of the exchange is the price, once. */
+static slock_t *orbis_log_lock;
+
+static slock_t *orbis_log_lock_get(void)
+{
+   slock_t *lock = orbis_log_lock;
+   slock_t *made;
+
+   if (lock)
+      return lock;
+
+   made = slock_new();
+   if (!made)
+      return NULL;
+   if (__atomic_compare_exchange_n(&orbis_log_lock, &lock, made, false,
+                                   __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+      return made;
+
+   /* Somebody else won; use theirs and drop ours. */
+   slock_free(made);
+   return lock;
+}
+
 /* ⚠ THE PATH COMES FROM THE OVERRIDE, WHICH IS WHY THE FRONTEND SETS ONE. rarch_log_file_init
  * builds the path into a local and keeps none of it; override_path is the only copy of it this
  * file retains. frontend_orbis_init calls rarch_log_file_set_override() unconditionally on this
@@ -287,7 +323,14 @@ static void orbis_log_rotate(void)
 
 static void orbis_log_to_file(const char *tag_v, const char *fmt, va_list ap)
 {
-   FILE *fp = main_verbosity_st.fp;
+   slock_t *lock = orbis_log_lock_get();
+   FILE    *fp;
+
+   if (lock)
+      slock_lock(lock);
+
+   /* Read AFTER taking the lock: a rotation between the read and the write is the race. */
+   fp = main_verbosity_st.fp;
 
    if (main_verbosity_st.initialized && fp)
    {
@@ -307,6 +350,9 @@ static void orbis_log_to_file(const char *tag_v, const char *fmt, va_list ap)
       if (orbis_log_bytes >= ORBIS_LOG_CAP_BYTES)
          orbis_log_rotate();
    }
+
+   if (lock)
+      slock_unlock(lock);
 }
 
 void RARCH_ERR_V(const char *tag, const char *fmt, va_list ap)
