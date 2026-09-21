@@ -1,7 +1,7 @@
 # Patch series for mupen64plus_next - THE FRONTEND'S OWN, not the platform's
 #
 # ⚠ THIS IS THE SECOND OF TWO TREES, AND IT IS APPLIED AFTER THE KIT'S.
-# orbis-porting-kit/patches/libretro/mupen64plus_next carries what any consumer of this core on this
+# orbsdk ports/patches/libretro/mupen64plus_next carries what any consumer of this core on this
 # console would need - today, executable memory for the recompiler and for the RSP jit. This tree
 # carries what RetroArch decided. ps4/build-cores.sh applies the kit's tree first and this one second,
 # and --patches replaces the kit's tree only.

@@ -1,7 +1,7 @@
 # Patch series for melondsds - THE FRONTEND'S OWN, not the platform's
 #
 # ⚠ THIS IS THE SECOND OF TWO TREES, AND IT IS APPLIED AFTER THE KIT'S.
-# orbis-porting-kit/patches/libretro/melondsds carries what this console needs of this core: an
+# orbsdk ports/patches/libretro/melondsds carries what this console needs of this core: an
 # overlay header and a TLS initialiser, the absent POSIX semaphores, and the JIT without fastmem.
 # This tree carries the one patch that is about RetroArch's link. ps4/build-cores.sh applies the
 # kit's tree first and this one second, and --patches replaces the kit's tree only.
