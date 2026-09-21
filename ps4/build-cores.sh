@@ -5,8 +5,8 @@
 #
 #   --recipe <file>   a libretro-super recipe (recipes/linux/cores-linux-x64-generic)
 #   --work <dir>      clones, logs and intermediates      (default ~/.cache/ps4-cores)
-#   --out <dir>       .prx and .info go here              (default <work>/out, see --gl)
-#   --patches <dir>   the KIT's per-core patch tree      (default $ORBIS_KIT_DIR/patches/libretro)
+#   --out <dir>       .prx and .info go here              (default <work>/out-orbsdk, see --gl)
+#   --patches <dir>   orbsdk's per-core patch tree       (default $ORBSDK_ROOT/ports/patches/libretro)
 #                     ps4/core-patches, the frontend's own, is always applied after it
 #   --all             every GENERIC core in the recipe
 #   --list            print what the recipe offers, and exit
@@ -95,154 +95,36 @@ set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
 
-for _c in "${ORBIS_COMPAT_DIR:-}" "$ROOT/../orbis-compat" "$HOME/src-ps4/orbis-compat"; do
-  [[ -n "$_c" && -f "$_c/include/orbis_prefix.h" ]] && { ORBIS_COMPAT_DIR="$_c"; break; }
-done
-[[ -n "${ORBIS_COMPAT_DIR:-}" ]] || { echo "build-cores: orbis-compat not found" >&2; exit 1; }
+# orbsdk: the pinned LLVM, the sysroot, the portlibs prefix and the SDK's create-fself, from its
+# scripts/env.sh. Cores link as modules with orbsdk-module.pc (orbsdk doc-15).
+ORBSDK_ROOT="${ORBSDK_ROOT:-$(cd "$ROOT/.." && pwd)/orbsdk}"
+[[ -f "$ORBSDK_ROOT/scripts/env.sh" ]] || { echo "build-cores: no orbsdk at $ORBSDK_ROOT; set ORBSDK_ROOT" >&2; exit 1; }
+. "$ORBSDK_ROOT/scripts/env.sh"
+[[ -f "$ORBSDK_SYSROOT/.orbsdk-sysroot" ]] \
+  || { echo "build-cores: no orbsdk sysroot; run $ORBSDK_ROOT/scripts/build-sysroot.sh" >&2; exit 1; }
+ORBSDK_ABI="$(cat "$ORBSDK_SYSROOT/.orbsdk-abi")"
+# Bare clang, ld.lld, llvm-ar and llvm-nm below, and in the cores' own makefiles, are the pinned ones.
+export PATH="$ORBSDK_LLVM_BIN:$PATH"
+ORBSDK_PC() { PKG_CONFIG_LIBDIR="$ORBSDK_PORTLIBS/lib/pkgconfig:$ORBSDK_SYSROOT/usr/lib/pkgconfig" \
+              PKG_CONFIG_SYSROOT_DIR= pkg-config "$@"; }
+export ORBSDK_ROOT ORBSDK_SYSROOT ORBSDK_PORTLIBS
 
-# ⚠ TWO REPOSITORIES SINCE 2026-09-18: orbis-compat is include/ and the archive, the porting kit is
-# the toolchain file, the loader shim and these scripts. The overlay is found by a HEADER it owns,
-# because probing for scripts/ps4/orbis-env.sh would now find the kit and call it the overlay. The
-# kit's last candidate is the overlay itself, which carried these scripts until that date - so a
-# pinned checkout older than the move still works, and that is the arm CI uses today.
-for _k in "${ORBIS_KIT_DIR:-}" "$(dirname "${BASH_SOURCE[0]}")/../../orbis-porting-kit" "$HOME/src-ps4/orbis-porting-kit" "${ORBIS_COMPAT_DIR}"; do
-  [[ -n "$_k" && -f "$_k/scripts/ps4/orbis-env.sh" ]] && { ORBIS_KIT_DIR="$_k"; break; }
-done
-[[ -n "${ORBIS_KIT_DIR:-}" ]] || {
-  echo "orbis-porting-kit not found - clone https://github.com/orbis-ports/orbis-porting-kit next" >&2
-  echo "to this repository, or set ORBIS_KIT_DIR" >&2
-  exit 1
-}
-# ⚠ BOTH PATHS ARE MADE ABSOLUTE HERE, AND WITHOUT THIS EVERY CORE REPORTS A FAILED PATCH. The
-# sibling-directory candidates above are relative - "$(dirname "${BASH_SOURCE[0]}")/../../..." - so
-# invoked as ./ps4/build-cores.sh with neither variable set, ORBIS_KIT_DIR ends up as
-# ./ps4/../../orbis-porting-kit. That reads fine from here and is nonsense from anywhere else: the
-# patch step runs `git -C "$src" apply "$PATCHES/NNNN.patch"`, git resolves the patch relative to
-# $src, and the harness reports "can't open patch './ps4/../../...'" for every core in the sweep -
-# a whole run of red PATCH verdicts pointing at the patches instead of at the path. It does not
-# reproduce with the variables exported, which is how CI and every local run so far missed it.
-ORBIS_COMPAT_DIR="$(cd "$ORBIS_COMPAT_DIR" && pwd -P)"
-ORBIS_KIT_DIR="$(cd "$ORBIS_KIT_DIR" && pwd -P)"
-export ORBIS_COMPAT_DIR ORBIS_KIT_DIR
-
-# ⚠ TWO SCRIPTS, AND GIVING A CORE THE EXECUTABLE'S ONE COST EVERY C++ CORE ON THE CONSOLE.
-#
-# orbis-tls.ld links an EXECUTABLE. ps4/orbis-module.ld links a .prx, and the difference that
-# matters here is four lines: the module script defines __init_array_start and __init_array_end
-# AROUND the collected .init_array and KEEPs it, sorted by priority. The executable script does
-# not define them at all - so those two names stay what crtlib.o makes them, BSS variables eight
-# bytes apart, and the loader's constructor walker (libretro-common/dynamic/dylib.c, which looks
-# them up with sceKernelDlsym) finds an empty range and runs nothing.
-#
-# Measured 2026-09-20 on mupen64plus_next built with the executable script:
-#
-#     llvm-nm mupen64plus_next.elf | grep init_array
-#     000000000667cc80 B __init_array_end
-#     000000000667cc78 B __init_array_start      <- 8 bytes, in .bss, i.e. nothing to run
-#
-#     on the console: SIGSEGV, fault address 0x10, rip = GBIInfo::loadMicrocode+0x49
-#     4c259: cmpl %r15d, 0x10(%rsi)   with rsi = m_list.head.next = 0
-#
-# A constructed empty std::list points its head at itself; zero is raw .bss. Every C++ core died
-# this way - N64, Cave Story - and every C core was untouched, because C globals need no
-# constructor. It arrived with 9c7513d84 on 2026-09-18, when the script moved to the kit and this
-# line started naming the executable one for everything.
-#
-# So: ORBIS_EXE_LINK_SCRIPT is for the CMake toolchain file below, whose CMAKE_EXE_LINKER_FLAGS
-# genuinely link executables (CMake's own try_compile probes). The module link near the bottom of
-# this script uses ps4/orbis-module.ld and says so by name.
-ORBIS_EXE_LINK_SCRIPT="$ORBIS_KIT_DIR/cmake/orbis-tls.ld"
-[[ -f "$ORBIS_EXE_LINK_SCRIPT" ]] || ORBIS_EXE_LINK_SCRIPT="$ORBIS_COMPAT_DIR/cmake/orbis-tls.ld"
-[[ -f "$ORBIS_EXE_LINK_SCRIPT" ]] || { echo "build-cores: no orbis-tls.ld in the kit or the overlay" >&2; exit 1; }
-export ORBIS_EXE_LINK_SCRIPT
-
-ORBIS_MODULE_LINK_SCRIPT="$HERE/orbis-module.ld"
-[[ -f "$ORBIS_MODULE_LINK_SCRIPT" ]] || { echo "build-cores: no ps4/orbis-module.ld beside this script" >&2; exit 1; }
-
-# ⚠ THE KIT'S RUNTIME LIBRARY, WHICH IS WHERE orbis_jit_* HAS LIVED SINCE 2026-09-20. Eight of the
-# patches in the kit's registry call orbis_jit_alloc/_at/_protect/_free/_state and they used to get
-# those names out of -lorbis-compat, because the arena was a member of the overlay's archive. It is
-# a runtime LIBRARY - seven orbis_jit_* definitions and no libc name - so it moved to the kit and
-# this harness has to name it: the cores' include path and the module link line both.
-#
-# The second candidate is the SDK-bundle layout, where the kit's runtime/ is staged beside the
-# toolchain file as orbis-compat/runtime/ - the same path ps4-openorbis.cmake defaults to.
-ORBIS_RUNTIME_DIR="$ORBIS_KIT_DIR/runtime"
-[[ -f "$ORBIS_RUNTIME_DIR/include/orbis_jit.h" ]] || ORBIS_RUNTIME_DIR="$ORBIS_COMPAT_DIR/runtime"
-
-[[ -f "$ORBIS_RUNTIME_DIR/include/orbis_jit.h" ]] || {
-  echo "build-cores: no runtime/include/orbis_jit.h in the kit or beside the overlay - the eight" >&2
-  echo "             executable-memory patches will not compile. Update ORBIS_KIT_DIR." >&2; exit 1; }
-# ⚠ BUILT ON DEMAND RATHER THAN DEMANDED, because this harness is the thing people run first and an
-# unbuilt archive here is eight cores reporting LINK with `undefined symbol: orbis_jit_alloc`, which
-# reads as a patch problem. runtime/build.sh is idempotent and takes seconds; it needs the overlay,
-# which this script has already found.
-ORBIS_RUNTIME_LIB="$ORBIS_RUNTIME_DIR/build/liborbis-runtime.a"
-if [[ ! -f "$ORBIS_RUNTIME_LIB" ]]; then
-  echo "build-cores: building the kit's runtime library ($ORBIS_RUNTIME_LIB)"
-  "$ORBIS_RUNTIME_DIR/build.sh" >/dev/null || {
-    echo "build-cores: $ORBIS_RUNTIME_DIR/build.sh failed - run it directly to see why" >&2; exit 1; }
-fi
-export ORBIS_RUNTIME_DIR ORBIS_RUNTIME_LIB
-. "${ORBIS_KIT_DIR}/scripts/ps4/orbis-env.sh"
-TOOLCHAIN="$OO_PS4_TOOLCHAIN"
-
-# ⚠ THE PORTLIBS PREFIX IS AN INSTALLED ONE AND ITS ABSENCE IS NOT AN ERROR HERE. A core that asks
-# find_package(SDL2) needs it - trident does, through Panda3DS - and every other core in the recipe
-# does not, so a sweep on a machine that never ran `cmake --install` must still build the other
-# hundred. Resolved the way OO_PS4_TOOLCHAIN is: the environment first, then the SDK's own portlibs,
-# which is where orbis-porting-kit/PORTLIBS.md says a prefix lands by default.
-if [[ -z "${ORBIS_PORTLIBS_DIR:-}" && -d "$OO_PS4_TOOLCHAIN/portlibs" ]]; then
-  ORBIS_PORTLIBS_DIR="$OO_PS4_TOOLCHAIN/portlibs"
-fi
-if [[ -n "${ORBIS_PORTLIBS_DIR:-}" ]]; then
-  ORBIS_PORTLIBS_DIR="$(cd "$ORBIS_PORTLIBS_DIR" && pwd -P)"
-  export ORBIS_PORTLIBS_DIR
-fi
-
-# ⚠ ORDERED BY HOST, NOT BY NAME. bin/linux/create-fself exists on a Mac too - it is a Linux ELF
-# the kernel cannot execute - and a test for -x says yes to it. Naming it unconditionally produced
-# "cannot execute binary file: Exec format error" AFTER the core had compiled and linked, and the
-# table then reported the failure as "undefined weak: sceKernelInternalMemoryGetAvailableSize",
-# because the note is inferred when create-fself leaves no message. A wrong tool became a wrong
-# diagnosis about the core.
+# bin/linux/create-fself exists on a Mac too and cannot run there, so the host decides the order.
 case "$(uname -s)" in
-  Darwin) _fself_order=("$TOOLCHAIN/bin/macos/create-fself-macos" "$TOOLCHAIN/bin/macos/create-fself"
-                        "$TOOLCHAIN/bin/linux/create-fself") ;;
-  *)      _fself_order=("$TOOLCHAIN/bin/linux/create-fself" "$TOOLCHAIN/bin/macos/create-fself-macos"
-                        "$TOOLCHAIN/bin/macos/create-fself") ;;
+  Darwin) _fself_order=("$ORBSDK_SDK/bin/macos/create-fself-macos" "$ORBSDK_SDK/bin/macos/create-fself"
+                        "$ORBSDK_SDK/bin/linux/create-fself") ;;
+  *)      _fself_order=("$ORBSDK_SDK/bin/linux/create-fself" "$ORBSDK_SDK/bin/macos/create-fself-macos"
+                        "$ORBSDK_SDK/bin/macos/create-fself") ;;
 esac
 CREATE_FSELF=""
 for _c in "${_fself_order[@]}"; do [[ -x "$_c" ]] && { CREATE_FSELF="$_c"; break; }; done
-[[ -n "$CREATE_FSELF" ]] || { echo "build-cores: no create-fself in $TOOLCHAIN/bin/{linux,macos}" >&2; exit 1; }
+[[ -n "$CREATE_FSELF" ]] || { echo "build-cores: no create-fself in $ORBSDK_SDK/bin/{linux,macos}" >&2; exit 1; }
 export CREATE_FSELF
 
-
 WORK="${HOME}/.cache/ps4-cores"; OUT=""; RECIPE=""
-# ⚠ TWO PATCH TREES, AND THE ORDER BETWEEN THEM IS PART OF THE BUILD.
-#
-# The platform's registry lives in the kit since 2026-09-19. It moved for two reasons neither of
-# which is tidiness: it has to serve software that is not a libretro core, and it needs an apply step
-# reachable from CMake - melondsds/0004 patches trees that FetchContent creates during configure,
-# which this script cannot reach at all. See orbis-porting-kit/patches/README.md.
-#
-# The frontend's own tree came back here on 2026-09-19, seven patches over two cores, because their
-# own exit-why field said what they were: renderer selection, frame instrumentation, a performance
-# trade, three reports about this GL stack, and which of this frontend's objects a core's link may
-# use. None of those is a fact about the console, so none of them is the kit's. See
-# ps4/core-patches/README.md and ps4-mesa-docs/docs/PLAN-kit-boundary-20260919.md §2.2.
-#
-# KIT FIRST, FRONTEND SECOND, always. The platform's lines come before the product's because that is
-# the dependency: 0002 here edits libretro_core_options.h, which 0007 here edits again, and both of
-# them are downstream of nothing in the kit's tree. Reversing the trees would also mean a pinned
-# older kit changed what the frontend's patches apply on top of.
-#
-# --patches replaces the KIT's tree only. The frontend's patches are part of the frontend and are not
-# something a caller opts out of by pointing the registry somewhere else. ORBIS_KIT_DIR is already
-# exported by orbis-env.sh above; with no kit in sight the kit's tree is simply empty, which is
-# honest - it is the frontend's own patches that this checkout can promise.
-PATCHES=""
-[[ -n "${ORBIS_KIT_DIR:-}" && -d "$ORBIS_KIT_DIR/patches/libretro" ]] && PATCHES="$ORBIS_KIT_DIR/patches/libretro"
+# Two patch trees, in this order: orbsdk's registry (ports/patches/libretro, orbsdk doc-14), then
+# this frontend's own ps4/core-patches. --patches replaces only the first.
+PATCHES="$ORBSDK_ROOT/ports/patches/libretro"
 LOCAL_PATCHES="$HERE/core-patches"
 # ⚠ nproc IS A GNU COREUTILS TOOL AND macOS DOES NOT HAVE IT. This said `$(nproc)` and printed
 # "nproc: command not found" before doing anything else - the same shape as the stat/getconf fixes
@@ -292,7 +174,8 @@ esac
 # correct, and dropping one on the other is a core that loads and then refuses its own context.
 # out/ is the desktop set because desktop is what ships, and because make-index.sh --in and the
 # publish job already default to that path; the es set is the side branch, so it takes the suffix.
-if [[ "$GL_FLAVOUR" == es ]]; then OUT="${OUT:-$WORK/out-es}"; else OUT="${OUT:-$WORK/out}"; fi
+# The orbsdk sets beside the ps4-support build's out/ and out-es/, which share the file names.
+if [[ "$GL_FLAVOUR" == es ]]; then OUT="${OUT:-$WORK/out-orbsdk-es}"; else OUT="${OUT:-$WORK/out-orbsdk}"; fi
 
 if [[ $DROP_CLONES -eq -1 ]]; then
   case "${CI:-}" in true|TRUE|1) DROP_CLONES=1 ;; *) DROP_CLONES=0 ;; esac
@@ -377,212 +260,40 @@ fi
 
 mkdir -p "$WORK" "$OUT"
 
-# ⚠ -nostdsysteminc: THE BUILD HOST'S HEADERS ARE NOT PART OF THIS PLATFORM.
-# -isysroot does NOT stop clang searching /usr/include. Measured directly:
-#
-#     clang --target=x86_64-pc-freebsd12-elf -isysroot $TOOLCHAIN ... -E
-#       -> # 1 "/usr/include/GLES3/gl3.h"
-#
-# So a header the SDK, the overlay and Mesa all lack is silently taken from the machine doing
-# the building - this Linux desktop - and the result compiles, links and runs. That is how
-# mupen64plus_next built here for weeks and never once in CI, where there is no libgles-dev to
-# fall back to. The accident held only because those particular headers are Khronos's and
-# near-identical; nothing guarantees the next one will be.
-#
-# ⚠ -nostdinc, NOT -nostdsysteminc. The latter is a -cc1 flag the driver rejects, and
-# `-Xclang -nostdsysteminc` is accepted while doing nothing - measured, the host GLES header
-# still resolved through it. -nostdinc also drops clang's own builtin directory, so that one is
-# added back explicitly, and LAST: ahead of the SDK it would answer <stddef.h> from clang's copy
-# instead of the SDK's and quietly change what this port is built against.
-ORBIS_ARCH=(--target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables
-            -isysroot "$TOOLCHAIN" -nostdinc
-            -DORBIS -D__ORBIS__ -D__PS4__ -DPS4 -D_BSD_SOURCE=1)
-
-# ⚠ THE INCLUDE ORDER IS NOT A PREFERENCE, AND C++ NEEDS A DIFFERENT ONE FROM C.
-#
-# C: the overlay ahead of the SDK, so its corrections win - it defines musl's own __DEFINED_<name>
-# guards before bits/alltypes.h is reached, and behind the SDK it would compile and do nothing.
-# (Not the mmap constants: the SDK's own bits/mman.h already redefines those to FreeBSD's values.)
-#
-# C++: libc++ FIRST, then the overlay, then the SDK. Getting this wrong is not a link error, it
-# is `cmath:341: no member named 'abs' in the global namespace` - libc++'s <cmath> hoists the C
-# library's abs into std:: and needs the C headers underneath it. This file had c++/v1 appended
-# LAST on its first draft, which is the trap Makefile.orbis and ps4-mesa-docs docs/retroarch/HANDOFF.md both already
-# describe. Writing a new tool next to a documented trap is not protection from it.
-# ⚠ THE GL HEADERS COME FROM MESA, AND WITHOUT THEM clang QUIETLY USES THE BUILD HOST'S.
-#
-# GLES3/gl3.h and its EGL neighbours live in the Mesa tree - $(ORBIS_MESA_SRC)/include, the same
-# path Makefile.orbis:392 gives the frontend. They are NOT in the SDK and NOT in the overlay.
-#
-# Leaving them out does not fail on a developer machine, which is the whole problem. Measured:
-#
-#     clang --target=x86_64-pc-freebsd12-elf -isysroot $TOOLCHAIN ... -E
-#       -> # 1 "/usr/include/GLES3/gl3.h"
-#
-# -isysroot does not stop clang falling back to /usr/include, so every GL core built here has
-# been compiling against this Linux desktop's GLES headers. It works, because those headers are
-# Khronos's and largely identical - it is an accident that happens to hold. On a runner with no
-# libgles-dev there is nothing to fall back to and the core fails with 'GLES3/gl3.h' file not
-# found, which is how mupen64plus_next has never once been in a release while building fine
-# on this machine.
-MESA_INCLUDES=()
-if [[ -n "${ORBIS_MESA_SRC:-}" && -f "$ORBIS_MESA_SRC/include/GLES3/gl3.h" ]]; then
-  MESA_INCLUDES=(-isystem "$ORBIS_MESA_SRC/include")
-else
-  echo "build-cores: ⚠ ORBIS_MESA_SRC is unset or has no GLES headers - GL cores will fall back" >&2
-  echo "             to whatever this machine has in /usr/include, or fail on a machine that" >&2
-  echo "             has none. Point it at a Mesa tree or bundle." >&2
-fi
-
-CLANG_RESOURCE_INC="$(clang -print-resource-dir)/include"
-
-# ⚠ THE RUNTIME'S include/ SITS BESIDE THE OVERLAY'S, so that `#include <orbis_jit.h>` in a core
-# patch resolves exactly as it did while the arena was a member of liborbis-compat.a. Eight patches
-# in the registry say that line and none of them had to change on 2026-09-20.
-C_INCLUDES=(-isystem "$ORBIS_COMPAT_DIR/include" -isystem "$ORBIS_RUNTIME_DIR/include"
-            "${MESA_INCLUDES[@]}"
-            -isystem "$TOOLCHAIN/include" -isystem "$CLANG_RESOURCE_INC")
-CXX_INCLUDES=(-isystem "$TOOLCHAIN/include/c++/v1"
-              -isystem "$ORBIS_COMPAT_DIR/include" -isystem "$ORBIS_RUNTIME_DIR/include"
-              "${MESA_INCLUDES[@]}"
-              -isystem "$TOOLCHAIN/include" -isystem "$CLANG_RESOURCE_INC"
-              -include orbis_prefix.h)
+# The compile: orbsdk.pc's flags on the sysroot, which alone decides the headers (no host
+# /usr/include). The portlibs' include/ goes ahead of the sysroot's for Mesa's EGL, GLES and GL
+# headers: the sysroot's EGL and GLES2 are Piglet's. orbis_prefix.h is the overlay's C++ forced include.
+mapfile -t ORBIS_ARCH < <(ORBSDK_PC --cflags orbsdk | tr ' ' '\n' | sed '/^$/d')
+[[ ${#ORBIS_ARCH[@]} -gt 0 ]] || { echo "build-cores: pkg-config found no orbsdk.pc in the sysroot" >&2; exit 1; }
+ORBIS_ARCH=(--target=x86_64-unknown-freebsd11 "--sysroot=$ORBSDK_SYSROOT" "${ORBIS_ARCH[@]}")
+MESA_INCLUDE="$ORBSDK_PORTLIBS/include"
+[[ -f "$MESA_INCLUDE/GLES3/gl3.h" && -f "$MESA_INCLUDE/GL/glcorearb.h" ]] || {
+  echo "build-cores: no Mesa headers in $MESA_INCLUDE; run $ORBSDK_ROOT/tools/orbis-portlib.sh build orbis-mesa" >&2; exit 1; }
+C_INCLUDES=(-isystem "$MESA_INCLUDE")
+CXX_INCLUDES=(-isystem "$MESA_INCLUDE" -include orbis_prefix.h)
 CC_ORBIS="clang ${ORBIS_ARCH[*]} ${C_INCLUDES[*]}"
 CXX_ORBIS="clang++ ${ORBIS_ARCH[*]} ${CXX_INCLUDES[*]}"
 
-# ⚠ THE CMake TOOLCHAIN FILE IS GENERATED HERE RATHER THAN CHECKED IN, AND THAT IS THE POINT.
-#
-# A core built through CMake must see the SAME target, the SAME sysroot and the SAME include order
-# as one built through make - otherwise this harness has two definitions of what this platform is,
-# and the second one will drift out of date silently, which is the failure mode every ⚠ above is
-# about. So the file is written from $ORBIS_ARCH and $C_INCLUDES/$CXX_INCLUDES, the arrays that
-# already decided it, and there is nothing to keep in step.
-#
-# ⚠ IT IS NOT orbis-compat/cmake/ps4-openorbis.cmake AND MUST NOT BE. That file is for
-# EXECUTABLES - Tempest, OpenGothic, VK-GL-CTS. It links crt1.o, puts the overlay on the link line
-# with --whole-archive, and forces BUILD_SHARED_LIBS OFF. A libretro core is none of those things:
-# its own link is EXPECTED to fail, the objects are collected and linked below against the module
-# script, and crt1.o in the middle of that would be an entry point in a thing that has none.
-# It also does not pass -nostdinc, so it reaches this desktop's /usr/include - see the block above.
-#
-# ⚠ FreeBSD, NOT Generic, AS THE SYSTEM NAME. Generic leaves UNIX unset, and a libretro
-# CMakeLists.txt routinely branches on if(UNIX) for its threading, its dynamic loader and its
-# endianness - taking the Windows arm instead is not a build failure, it is a wrong build. The
-# triple is x86_64-pc-freebsd12-elf, so FreeBSD is also the truthful answer.
-#
-# ⚠ try_compile LINKS A REAL EXECUTABLE HERE, AND THE SHORTCUT THAT AVOIDS THAT IS A TRAP.
-#
-# CMake proves a compiler works by linking a little executable, and the documented escape for a
-# target with no runnable link is CMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY. It configures, and
-# it is wrong twice over:
-#
-#   * NOTHING LINKS, SO EVERY check_function_exists() SAYS YES. A core asking whether shm_open or
-#     posix_memalign exists gets told yes because the reference compiled, and finds out at the real
-#     link - or does not, and quietly configures a code path this platform has no symbol for.
-#   * CMake FEEDS THE EXECUTABLE LINKER FLAGS TO THE ARCHIVER. The static library rule is
-#     "<CMAKE_AR> qc <TARGET> <LINK_FLAGS> <OBJECTS>" and llvm-ar reads a leading word as operation
-#     LETTERS, so yaps2's own compiler-flag probes came out as
-#         /usr/bin/llvm-ar: error: unknown option n      <- a -n... flag
-#         /usr/bin/llvm-ar: error: unknown option f      <- a -f... flag
-#     reported as a COMPILE failure in a try_compile, about as far from the cause as a message gets.
-#
-# So the link line below is the real one - the SDK's crt1.o, its libraries, and this overlay's
-# corrected linker script - and CMake's checks answer truthfully. It is the same recipe as
-# orbis-compat/cmake/ps4-openorbis.cmake, which is the file this port uses for EXECUTABLES; a core
-# is not one, and its own link is still discarded, but a try_compile IS an executable and wants an
-# executable's link line.
-CMAKE_TOOLCHAIN="$WORK/orbis-core.cmake"
-# Only if it has been built - a missing archive would fail every check for a reason none of them
-# are about, and the overlay carries interposers rather than symbols the checks need.
-ORBIS_COMPAT_LINK=""
-[[ -f "$ORBIS_COMPAT_DIR/build/liborbis-compat.a" ]] \
-  && ORBIS_COMPAT_LINK="-L$ORBIS_COMPAT_DIR/build -lorbis-compat"
-# And the runtime archive on the same line, for the same reason: a core's CMake try_compile links an
-# executable, and a core whose configure step compiles a probe calling orbis_jit_alloc has to resolve
-# it. It is always present by now - the block near the top builds it.
-[[ -f "$ORBIS_RUNTIME_LIB" ]] && ORBIS_COMPAT_LINK="$ORBIS_COMPAT_LINK $ORBIS_RUNTIME_LIB"
+# The module link: orbsdk-module.pc (orbis.ld, crtlib.o, the corrections by name, liborbis, libc++ 22).
+mapfile -t MODULE_LIBS < <(ORBSDK_PC --libs orbsdk-module | tr ' ' '\n' | sed '/^$/d')
+[[ ${#MODULE_LIBS[@]} -gt 0 ]] || { echo "build-cores: pkg-config found no orbsdk-module.pc in the sysroot" >&2; exit 1; }
+
+# The CMake toolchain for CMAKE cores: orbsdk's, so try_compile links a real orbsdk executable and
+# check_function_exists answers truthfully. The core's own module link is still expected to fail;
+# the objects are collected and linked below. FreeBSD rather than Generic, because libretro
+# CMakeLists branch on if(UNIX).
+CMAKE_TOOLCHAIN="$WORK/orbsdk-core.cmake"
 cat > "$CMAKE_TOOLCHAIN" <<EOF
-# GENERATED by ps4/build-cores.sh on each run - edit that script, not this file.
-set(CMAKE_SYSTEM_NAME      FreeBSD)
-set(CMAKE_SYSTEM_VERSION   12)
-set(CMAKE_SYSTEM_PROCESSOR x86_64)
-
-set(CMAKE_C_COMPILER   clang)
-set(CMAKE_CXX_COMPILER clang++)
-set(CMAKE_ASM_COMPILER clang)
-set(CMAKE_AR       $(command -v llvm-ar)       CACHE FILEPATH "")
-set(CMAKE_RANLIB   $(command -v llvm-ranlib)   CACHE FILEPATH "")
-set(CMAKE_NM       $(command -v llvm-nm)       CACHE FILEPATH "")
-set(CMAKE_OBJDUMP  $(command -v llvm-objdump)  CACHE FILEPATH "")
-
-set(CMAKE_C_FLAGS_INIT   "${ORBIS_ARCH[*]} ${C_INCLUDES[*]}")
-set(CMAKE_CXX_FLAGS_INIT "${ORBIS_ARCH[*]} ${CXX_INCLUDES[*]}")
-set(CMAKE_ASM_FLAGS_INIT "${ORBIS_ARCH[*]} ${C_INCLUDES[*]}")
-
-# The executable link line, which is what CMake's own checks use. --script is this overlay's
-# corrected copy of the SDK's link.x and --no-rosegment keeps the loader from rejecting the image;
-# orbis-compat/cmake/ps4-openorbis.cmake carries both reasons in full. crt1.o goes LAST, the order
-# the SDK's own link rule uses.
-#
-# ⚠ THE CORE'S OWN SHARED/MODULE LINK IS STILL EXPECTED TO FAIL and is left alone deliberately -
-# build-cores.sh collects the objects and links them against ps4/orbis-module.ld itself.
-set(CMAKE_EXE_LINKER_FLAGS_INIT "-nostdlib -fuse-ld=lld -pie -Wl,-m,elf_x86_64 -Wl,--script=$ORBIS_EXE_LINK_SCRIPT -Wl,--eh-frame-hdr -Wl,--no-rosegment -L$TOOLCHAIN/lib $ORBIS_COMPAT_LINK")
-set(CMAKE_C_STANDARD_LIBRARIES   "-lc -lkernel -lc++ $TOOLCHAIN/lib/crt1.o")
-set(CMAKE_CXX_STANDARD_LIBRARIES "-lc -lkernel -lc++ $TOOLCHAIN/lib/crt1.o")
-
-# NEVER for programs: a core's build may want pkg-config, python or a shader compiler, and those
-# are the HOST's. ONLY for libraries and headers: anything found outside the sysroot would be this
-# desktop's, which is the whole reason -nostdinc is on the compile line.
-set(CMAKE_FIND_ROOT_PATH "$TOOLCHAIN;$ORBIS_COMPAT_DIR${ORBIS_PORTLIBS_DIR:+;$ORBIS_PORTLIBS_DIR}")
-set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
-set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
-set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
-set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)
-
-# ⚠ BOTH REFERENCES ARE DEFAULTED, AND THE ONE THAT WAS NOT KILLED THE WHOLE SWEEP. This heredoc is
-# unquoted, so every dollar-brace in it expands in THIS shell, under \`set -u\` from line 93 - and an
-# undefaulted reference to the portlibs prefix, on a machine that has never run \`cmake --install\`,
-# aborts the script before a single core is attempted: "ORBIS_PORTLIBS_DIR: unbound variable", a
-# zero-byte toolchain file, exit 1.
-#
-# ⚠ AND THIS PARAGRAPH IS WHY IT IS SPELLED OUT IN WORDS. Written with the braces in it, the comment
-# EXPLAINING that everything here expands was itself expanded, and bash answered "bad substitution" -
-# a comment inside an unquoted heredoc is not a comment to the shell, it is text with substitutions in
-# it. Measured 2026-09-20, one edit after the defect this paragraph describes.
-# That is the exact case the commit introducing it promised to support, and the empty-file guard below
-# caught the symptom while blaming backticks. Measured by review on 2026-09-20 against an SDK tree with
-# portlibs/ removed.
-#
-# ⚠ THE PREFIX HAS TO BE ON CMAKE_FIND_ROOT_PATH AS WELL AS ON CMAKE_PREFIX_PATH, and
-# leaving it off the first is indistinguishable from not installing it. MODE_PACKAGE is ONLY above,
-# which is deliberate - a package found outside the sysroot would be this desktop's - and ONLY means
-# find_package() searches the re-rooted prefixes and nothing else. A prefix named on CMAKE_PREFIX_PATH
-# but absent from CMAKE_FIND_ROOT_PATH is therefore never looked in, and find_package(SDL2 CONFIG)
-# reports exactly what it reports when the package does not exist. Measured by the same trap in the
-# kit's toolchain file on 2026-09-20; the estimate there was "+2 lines" and it was three.
-set(CMAKE_PREFIX_PATH  "${ORBIS_PORTLIBS_DIR:-}")
+# Generated by ps4/build-cores.sh on each run.
+include("$ORBSDK_ROOT/cmake/orbsdk.cmake")
+set(CMAKE_SYSTEM_NAME    FreeBSD)
+set(CMAKE_SYSTEM_VERSION 12)
+string(APPEND CMAKE_C_FLAGS_INIT   " -isystem $MESA_INCLUDE")
+string(APPEND CMAKE_CXX_FLAGS_INIT " -isystem $MESA_INCLUDE")
+string(APPEND CMAKE_ASM_FLAGS_INIT " -isystem $MESA_INCLUDE")
 set(CMAKE_FIND_PACKAGE_PREFER_CONFIG TRUE)
 EOF
-
-# ⚠ CHECK THE FILE THAT WAS JUST WRITTEN, BECAUSE AN EMPTY ONE IS NOT AN ERROR ANYWHERE ELSE.
-#
-# The heredoc above is UNQUOTED - it has to be, that is how the flag arrays reach it - so every
-# backtick and every $ in it is live. A pair of backticks in one of its comments turned the whole
-# body into a command substitution and left this file ZERO BYTES, and nothing said so: CMake reads
-# an empty toolchain file happily, falls back to /usr/bin/c++ and the host's headers, and builds a
-# core for THIS DESKTOP that ld.lld then links and create-fself then accepts, because the host and
-# the console are both x86-64. The verdict was OK. The tell was in the link of the NEXT core:
-#
-#     undefined symbol: std::cerr        _ZSt4cerr, which is libstdc++'s mangling
-#                                        libc++.a has _ZNSt3__14cerrE
-#
-# So a green core built against the wrong C++ library entirely. Anything written by an unquoted
-# heredoc has to be looked at afterwards.
-if ! grep -q CMAKE_CXX_FLAGS_INIT "$CMAKE_TOOLCHAIN"; then
-  echo "build-cores: the generated $CMAKE_TOOLCHAIN is empty or truncated." >&2
-  echo "   An unquoted heredoc wrote it - check it for backticks and for a stray \$." >&2
-  exit 1
-fi
+grep -q 'orbsdk.cmake' "$CMAKE_TOOLCHAIN" || { echo "build-cores: $CMAKE_TOOLCHAIN was not written" >&2; exit 1; }
 
 # ⚠ THE libretro ABI HAS TO BE NAMED OR LTO THROWS IT AWAY, AND THE BUILD STILL SUCCEEDS.
 #
@@ -602,7 +313,7 @@ LIBRETRO_ABI=(retro_init retro_deinit retro_api_version
               retro_load_game retro_load_game_special retro_unload_game
               retro_get_region retro_get_memory_data retro_get_memory_size)
 KEEP_SYMS=()
-for _s in "${LIBRETRO_ABI[@]}"; do KEEP_SYMS+=(-u "$_s"); done
+for _s in "${LIBRETRO_ABI[@]}"; do KEEP_SYMS+=("-Wl,-u,$_s"); done
 
 # ⚠ THE FRONTEND'S libretro-common, AS AN ARCHIVE, AFTER the core's own objects.
 #
@@ -611,14 +322,26 @@ for _s in "${LIBRETRO_ABI[@]}"; do KEEP_SYMS+=(-u "$_s"); done
 # table and cannot. An ARCHIVE and not a list of objects, deliberately: members are pulled only
 # for symbols still undefined, so a core that DID build its own copy keeps it and nothing is
 # duplicated. The frontend's copy is also the one fixed for this console.
-COMMON_LIB="$WORK/liborbis-retro-common.a"
+# The archives below are cached per sysroot ABI: a new sysroot gets a new directory.
+CACHE="$WORK/orbsdk-$ORBSDK_ABI"; mkdir -p "$CACHE"
+COMMON_LIB="$CACHE/liborbis-retro-common.a"
+# Rebuilt when the frontend rebuilt its libretro-common objects.
+if [[ -f "$COMMON_LIB" ]] && [[ -n "$(find "$ROOT/libretro-common" -name '*.o' -newer "$COMMON_LIB" -print -quit)" ]]; then
+  rm -f "$COMMON_LIB"
+fi
 if [[ ! -f "$COMMON_LIB" ]]; then
   mapfile -t _common < <(find "$ROOT/libretro-common" -name '*.o' -type f | sort)
   if [[ ${#_common[@]} -eq 0 ]]; then
     echo "build-cores: no libretro-common objects in $ROOT - build the frontend first" >&2
     exit 1
   fi
-  _extra="$WORK/common-extra"; mkdir -p "$_extra"
+  # The frontend's objects must be orbsdk's: an object built for the ps4-support SDK is a different ABI.
+  if [[ -n "$(find "$ROOT/libretro-common" -name '*.o' ! -newer "$ORBSDK_SYSROOT/.orbsdk-abi" -print -quit)" ]]; then
+    echo "build-cores: $ROOT/libretro-common has objects older than the sysroot; rebuild the frontend" >&2
+    echo "             ($ORBSDK_ROOT/tests/retroarch/build.sh --clean)" >&2
+    exit 1
+  fi
+  _extra="$CACHE/common-extra"; mkdir -p "$_extra"
   _built=0; _failed=0
   while IFS= read -r csrc; do
     [[ -f "${csrc%.c}.o" ]] && continue
@@ -633,87 +356,31 @@ if [[ ! -f "$COMMON_LIB" ]]; then
   echo "== libretro-common fallback: ${#_common[@]} objects ($_built built here, $_failed would not)"
 fi
 
-# ⚠ A PLAIN OBJECT, NOT AN ARCHIVE MEMBER, AND THE DIFFERENCE IS THE WHOLE POINT. An UNDEFINED
-# WEAK symbol does not trigger archive extraction - that is what weak means, so putting these
-# stubs in liborbis-retro-common.a left every reference exactly as undefined as before and
-# create-fself went on refusing the module. Passed directly, the definitions are always present.
-# See ps4/orbis_weak_stubs.c for why create-fself cares when the linker does not.
-# ⚠ THE LINKER SCRIPT IS OURS, NOT THE TOOLCHAIN'S, AND ps4/orbis-module.ld SAYS WHY IN FULL.
-# The short version: OpenOrbis's link.x collects .init_array and defines no symbols around it,
-# while crtlib.o carries __init_array_start/__init_array_end as BSS VARIABLES eight bytes apart.
-# A module linked with the stock script therefore reports an empty constructor list.
-WEAK_STUBS="$WORK/orbis_weak_stubs.o"
+# A plain object, not an archive member: an undefined weak symbol does not extract one, and
+# create-fself refuses a module with one it cannot resolve. See ps4/orbis_weak_stubs.c.
+WEAK_STUBS="$CACHE/orbis_weak_stubs.o"
 if [[ ! -f "$WEAK_STUBS" || "$HERE/orbis_weak_stubs.c" -nt "$WEAK_STUBS" ]]; then
   $CC_ORBIS -O2 -c -o "$WEAK_STUBS" "$HERE/orbis_weak_stubs.c" \
     || { echo "build-cores: could not build the weak stubs" >&2; exit 1; }
 fi
 
-# ⚠ AN ARCHIVE, AND FOR THE OPPOSITE REASON TO THE ONE ABOVE. The weak stubs must be present
-# unconditionally; these must NOT be. orbis_gl_forward.c defines a hundred and forty-two GL and EGL
-# entry points, and a core that references none of them has no
-# business carrying them. Archive members are pulled only for symbols still undefined, so each core
-# takes exactly what it asked for and nothing else.
-#
-# The extraction works here where it failed for the weak stubs because these references are STRONG:
-# glsm calls glBindFramebuffer because it means to. See ps4/orbis_gl_forward.c, which forwards to
-# the frontend's context rather than answering itself.
-#
-# ⚠ orbis_exec_mem.c IS GONE, DELETED 2026-09-20, and this paragraph is its obituary because the
-# shape is worth keeping. It was a hand-rolled executable-memory arena in a frontend's tree with no
-# header, which a game emulator four submodules away had to declare `extern "C"` to use - so a PS4
-# build of Panda3DS linked only inside this harness, against whichever of two hand-rolled arenas
-# this tree happened to carry. Every caller now includes <orbis_jit.h> and takes orbis_jit_* from
-# liborbis-runtime.a: the kit's patch registry on 2026-09-19, then mupen64plus_next/0002 and
-# Panda3DS's shader_rec_emitter_x64.cpp on 2026-09-20. The file spent its last day as four forwards
-# onto the thing it used to be.
-#
-# ⚠ AND ITS POSITION ON THE LINK LINE IS LEAD, NOT DECORATION. orbis_abort_report.c does not add a
-# missing symbol - it REPLACES two the toolchain has, abort_message from libc++.a and __assert_fail
-# from libc.a, so that a core's dying words reach a channel this console actually reads. That works
-# only while this archive is searched before -lc and -lc++, which is how the ld.lld line below is
-# ordered. Move it after them and the override silently stops happening.
-CORE_SUPPORT_LIB="$WORK/liborbis-core-support.a"
-# ⚠ CACHED IN $WORK, WHICH SURVIVES EVERYTHING - SO IT HAS TO BE CHECKED AGAINST ITS SOURCES.
-# `[[ ! -f ]]` alone was enough while these files never changed. The day orbis_gl_forward.c grew
-# three entry points, every core in the cache would have gone on linking against the archive
-# built before them, and the symptom would have been `undefined symbol: glClearDepth` in a core
-# whose thunk was sitting in the tree. Any source newer than the archive rebuilds it.
+# An archive, so each core takes only what it references: the GL and EGL thunks into the
+# frontend's context (ps4/orbis_gl_forward.c) and the profiler. The libc++ and libc corrections
+# the ps4-support build carried here (cxa_guard, thread_atexit, cv_fix, abort_report) are orbsdk's
+# libc-fixes, linked by orbsdk-module.pc, or unnecessary on its libc++ 22.
+CORE_SUPPORT_LIB="$CACHE/liborbis-core-support.a"
 _support_stale=0
 [[ -f "$CORE_SUPPORT_LIB" ]] || _support_stale=1
-for _s in orbis_gl_forward.c orbis_abort_report.c orbis_profile.c \
-          orbis_thread_atexit.c orbis_cxa_guard.c orbis_cv_fix.cpp; do
+for _s in orbis_gl_forward.c orbis_profile.c; do
   [[ -f "$CORE_SUPPORT_LIB" && "$HERE/$_s" -nt "$CORE_SUPPORT_LIB" ]] && _support_stale=1
 done
 if [[ $_support_stale -eq 1 ]]; then
   rm -f "$CORE_SUPPORT_LIB"
   _sup=()
-  # ⚠ orbis_thread_atexit FILLS A HOLE BETWEEN TWO SDK LIBRARIES AND NOT ONE IN ANY CORE:
-  # libc++.a's __cxa_thread_atexit forwards to __cxa_thread_atexit_impl, which every other libc
-  # exports and this one does not, so the first core with a thread_local destructor (flycast) got
-  # `undefined symbol: __cxa_thread_atexit_impl ... in archive .../libc++.a`. Archive member, like
-  # the rest of these: a core with no thread-locals does not carry it. See that file for why it is
-  # a real implementation rather than a stub that returns 0.
-  # ⚠ orbis_cxa_guard REPLACES libc++abi's FUNCTION-LOCAL-STATIC GUARDS, and it is a correction
-  # rather than a preference. This SDK's headers alias SYS_gettid to __NR_getpid, so libc++abi's
-  # PlatformThreadID() compiles to syscall(20) and hands back the PROCESS id - the same value on
-  # every thread. Its recursion check then reads "the thread initialising this static is me" for
-  # ANY two threads, and melondsds aborted on hardware with
-  #     [orbis] libc++abi: __cxa_guard_acquire detected recursive initialization
-  # 6.5 seconds into content load, with no recursive initialization anywhere in the module - it
-  # was melonDS's renderer thread and the main thread contending on one static, which is the case
-  # guards exist to handle. The number is baked into the PREBUILT libc++.a, so correcting the SDK
-  # header fixes nothing; the three entry points have to be defined ahead of it. See that file.
-  for _s in orbis_gl_forward.c orbis_abort_report.c orbis_profile.c orbis_thread_atexit.c orbis_cxa_guard.c orbis_cv_fix.cpp; do
-    # ⚠ orbis_cv_fix REPLACES A MEMBER OF libc++.a AND SO MUST BE COMPILED THE SAME WAY THE CORES
-    # ARE - libc++'s own headers first. It defines std::condition_variable's members, so a
-    # different <condition_variable> than the cores see would be a different class.
-    case "$_s" in
-      *.cpp) _cc="$CXX_ORBIS -std=gnu++11" ;;
-      *)     _cc="$CC_ORBIS" ;;
-    esac
-    $_cc -O2 -c -o "$WORK/${_s%.*}.o" "$HERE/$_s" \
+  for _s in orbis_gl_forward.c orbis_profile.c; do
+    $CC_ORBIS -O2 -c -o "$CACHE/${_s%.*}.o" "$HERE/$_s" \
       || { echo "build-cores: could not build $_s" >&2; exit 1; }
-    _sup+=("$WORK/${_s%.*}.o")
+    _sup+=("$CACHE/${_s%.*}.o")
   done
   llvm-ar rcs "$CORE_SUPPORT_LIB" "${_sup[@]}"
 fi
@@ -1019,11 +686,10 @@ core_cmake_flags() { # core -> extra -D arguments, appended after the recipe's
     # needed" - which is a different answer from the one the check can give.
     #
     # ⚠ OPENGL_INCLUDE_DIR MUST BE NON-EMPTY. target_include_directories() with an empty string is
-    # a hard CMake error, so if ORBIS_MESA_SRC is unset this stays on the ES arrangement rather
-    # than configuring into a failure.
+    # a hard CMake error; the portlibs' include/ is checked at the top.
     melondsds)
-      if [[ $GL_FLAVOUR == desktop && ${#MESA_INCLUDES[@]} -gt 0 ]]; then
-        echo "-DHAVE_OPENGL=ON -DOPENGL_INCLUDE_DIR=$ORBIS_MESA_SRC/include -DHAVE_GETADDRINFO=1"
+      if [[ $GL_FLAVOUR == desktop ]]; then
+        echo "-DHAVE_OPENGL=ON -DOPENGL_INCLUDE_DIR=$MESA_INCLUDE -DHAVE_GETADDRINFO=1"
       else
         echo "-DENABLE_OPENGL=OFF -DHAVE_GETADDRINFO=1"
       fi ;;
@@ -1514,8 +1180,8 @@ for core in "${CORES[@]}"; do
     # headers above, one layer out, and it ends in a core that links a host shared object.
     # PKG_CONFIG_LIBDIR REPLACES the default search path rather than adding to it, so pointing it
     # at the SDK means pkg-config finds what the SDK ships and otherwise finds nothing.
-    ( export PKG_CONFIG_LIBDIR="$TOOLCHAIN/lib/pkgconfig${ORBIS_PORTLIBS_DIR:+:$ORBIS_PORTLIBS_DIR/lib/pkgconfig}" \
-             PKG_CONFIG_SYSROOT_DIR="$TOOLCHAIN" \
+    ( export PKG_CONFIG_LIBDIR="$ORBSDK_PORTLIBS/lib/pkgconfig:$ORBSDK_SYSROOT/usr/lib/pkgconfig" \
+             PKG_CONFIG_SYSROOT_DIR= \
       && capped cmake -S "$src" -B "$cbuild" -G "Unix Makefiles" \
           -DCMAKE_TOOLCHAIN_FILE="$CMAKE_TOOLCHAIN" -DCMAKE_BUILD_TYPE=Release \
           -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
@@ -1630,11 +1296,9 @@ for core in "${CORES[@]}"; do
   # undefined glXxx symbols and not one of the twenty-two its recompiler was missing, which reads
   # as "a GL core, otherwise complete" - the opposite of the truth. The note below quotes the first
   # symbol either way, but the log has to hold all of them for anyone to work from.
-  capped ld.lld "${objs[@]}" "$WEAK_STUBS" "${KEEP_SYMS[@]}" --error-limit=0 -o "$WORK/$core.elf" \
-        -m elf_x86_64 -pie --script "$ORBIS_MODULE_LINK_SCRIPT" --eh-frame-hdr --no-rosegment \
-        -L"$TOOLCHAIN/lib" -L"$ORBIS_COMPAT_DIR/build" "$COMMON_LIB" "$CORE_SUPPORT_LIB" \
-        -lorbis-compat "$ORBIS_RUNTIME_LIB" -lc -lkernel -lc++ -lSceNet -lSceUserService \
-        "$TOOLCHAIN/lib/crtlib.o" >"$WORK/$core.link" 2>&1
+  capped clang "${ORBIS_ARCH[@]}" "${objs[@]}" "$WEAK_STUBS" "${KEEP_SYMS[@]}" -Wl,--error-limit=0 \
+        -o "$WORK/$core.elf" "$COMMON_LIB" "$CORE_SUPPORT_LIB" "${MODULE_LIBS[@]}" \
+        -lSceNet -lSceUserService >"$WORK/$core.link" 2>&1
   rc=$?
   if timed_out "$rc"; then
     report "$core" TIMEOUT "${#objs[@]}o" "$commit" "the link ran past ${CORE_TIMEOUT}s"
@@ -1704,7 +1368,7 @@ for core in "${CORES[@]}"; do
       report "$core" FORK "${#objs[@]}o" "$commit" "built, NOT written - $core has a port of its own"
       continue ;;
   esac
-  ( cd "$WORK" && export OO_PS4_TOOLCHAIN="$TOOLCHAIN" && capped "$CREATE_FSELF" \
+  ( cd "$WORK" && export OO_PS4_TOOLCHAIN="$ORBSDK_SDK" && capped "$CREATE_FSELF" \
       -in="$core.elf" -out="$core.oelf" --lib="$name.prx" --paid 0x3800000000000011 ) >"$WORK/$core.fself" 2>&1
   rc=$?
   if timed_out "$rc"; then
@@ -1743,7 +1407,7 @@ done
 # takes the other fourteen - and the publish job behind them - down with it. Run 32944175297 lost
 # a whole release that way.
 #
-# Every exit above this line is systemic: orbis-compat missing, no libretro-common objects to
+# Every exit above this line is systemic: orbsdk missing, no libretro-common objects to
 # build the frontend archive from, the weak stubs or the support archive refusing to compile, a
 # malformed argument. Those mean the next core would fail for the same reason as this one. A
 # per-core COMPILE / LINK / CLONE / PATCH / FSELF / NO-ABI / TIMEOUT verdict does not: it is DATA,

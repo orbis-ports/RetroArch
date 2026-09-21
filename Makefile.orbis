@@ -460,9 +460,6 @@ OBJ     += ps4/orbis_alloc_probe.o
 # instrumenting for costs the run and the reproduction.
 OBJ     += ps4/orbis_watchdog.o
 
-# The libc++abi guard correction (ps4/orbis_cxa_guard.c) is not linked here: orbsdk's libc-fixes
-# carries it in the whole archive. ps4/build-cores.sh still compiles it for the cores.
-
 # ⚠ -Werror IS DELIBERATELY OFF, and the old build's was load-bearing for nothing:
 # it was only ever exercised by a CI job that linked HAVE_STATIC_DUMMY against stub
 # headers, so it never saw a real translation unit. Turning it back on is a task for
