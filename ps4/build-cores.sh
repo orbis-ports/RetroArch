@@ -407,6 +407,15 @@ fi
 #
 # Anything listed here is built whatever its build type says. The flags are the recipe's own for
 # that core, minus the ones platform=unix already sets.
+# Compiler flags a core needs on orbsdk, for both build types: appended to CC and CXX for make, and
+# given to CMake as CFLAGS and CXXFLAGS, which it adds to the toolchain's own.
+core_cflags() {
+  case "$1" in
+    # fmt's format.h calls malloc without <cstdlib>; libc++ 11 included it along the way, 22 does not.
+    melondsds) echo "-include stdlib.h" ;;
+  esac
+}
+
 core_make_flags() {
   case "$1" in
     # ⚠ FORCE_GLES3 IS THE ONE FLAG HERE THAT FOLLOWS THE FRONTEND. Without it the core's
@@ -793,6 +802,25 @@ core_cmake_flags() { # core -> extra -D arguments, appended after the recipe's
 # scummvm's git, so `git apply` has nothing to apply against. Nothing includes the file either -
 # libmad's own version macros live in version.h - so removing it costs nothing and restores a core
 # that has been in the index since August.
+# Cores whose sources take FreeBSD arms this platform cannot back (kqueue, SO_NOSIGPIPE, FreeBSD's
+# mcontext_t and shm, machine/cpufunc.h, elf_aux_info) once C++ sees __FreeBSD__ (orbsdk
+# decision-2): after patching, each test of __FreeBSD__ in the core's own sources also requires
+# !__ORBIS__, as the ps4-support build compiled them. libc++'s headers still see __FreeBSD__.
+core_hides_freebsd() {
+  case "$1" in flycast|melondsds|swanstation|trident) return 0 ;; esac
+  return 1
+}
+hide_freebsd() { # source dir
+  find "$1" -type f \( -name '*.c' -o -name '*.cc' -o -name '*.cpp' -o -name '*.cxx' -o -name '*.h' \
+      -o -name '*.hh' -o -name '*.hpp' -o -name '*.inl' -o -name '*.ipp' \) -print0 2>/dev/null \
+    | xargs -0 grep -l '__FreeBSD__' 2>/dev/null \
+    | while IFS= read -r f; do
+        perl -0pi -e 's/^([ \t]*#[ \t]*)ifdef[ \t]+__FreeBSD__\b/$1if defined(__FreeBSD__)/mg;
+                      s/^([ \t]*#[ \t]*)ifndef[ \t]+__FreeBSD__\b/$1if !defined(__FreeBSD__)/mg;
+                      s/defined[ \t]*\(?[ \t]*__FreeBSD__[ \t]*\)?/(defined(__FreeBSD__) \&\& !defined(__ORBIS__))/g' "$f"
+      done
+}
+
 core_pre_build_fixups() { # core, source dir, build dir -> remove what cannot be patched
   case "$1" in
     scummvm)
@@ -1107,6 +1135,7 @@ for core in "${CORES[@]}"; do
     done
   fi
   [[ $npatch -lt 0 ]] && continue
+  core_hides_freebsd "$core" && [[ $KEEP -eq 0 ]] && hide_freebsd "$src"
   commit="$(git -C "$src" rev-parse --short HEAD 2>/dev/null || echo unknown)"
   [[ $npatch -gt 0 ]] && commit="$commit+$npatch"
 
@@ -1181,11 +1210,12 @@ for core in "${CORES[@]}"; do
     # PKG_CONFIG_LIBDIR REPLACES the default search path rather than adding to it, so pointing it
     # at the SDK means pkg-config finds what the SDK ships and otherwise finds nothing.
     ( export PKG_CONFIG_LIBDIR="$ORBSDK_PORTLIBS/lib/pkgconfig:$ORBSDK_SYSROOT/usr/lib/pkgconfig" \
-             PKG_CONFIG_SYSROOT_DIR= \
+             PKG_CONFIG_SYSROOT_DIR= CFLAGS="$(core_cflags "$core")" CXXFLAGS="$(core_cflags "$core")" \
       && capped cmake -S "$src" -B "$cbuild" -G "Unix Makefiles" \
           -DCMAKE_TOOLCHAIN_FILE="$CMAKE_TOOLCHAIN" -DCMAKE_BUILD_TYPE=Release \
           -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
           -DCMAKE_POLICY_VERSION_MINIMUM=3.5 "${cargs[@]}" \
+      && { ! core_hides_freebsd "$core" || hide_freebsd "$cbuild"; } \
       && capped cmake --build "$cbuild" -j"$JOBS" --target "$(cmake_build_target)" -- -k \
       ) >"$WORK/$core.log" 2>&1
     rc=$?
@@ -1223,7 +1253,7 @@ for core in "${CORES[@]}"; do
     core_pre_build_fixups "$core" "$src" "$bdir"
     # shellcheck disable=SC2086
     ( cd "$bdir" && capped make -f "${makefile:-Makefile}" platform=unix $_arch_flag HAVE_CDROM=0 $makeflags \
-          CC="$CC_ORBIS" CXX="$CXX_ORBIS" AR=llvm-ar -k -j"$JOBS" ) >"$WORK/$core.log" 2>&1
+          CC="$CC_ORBIS $(core_cflags "$core")" CXX="$CXX_ORBIS $(core_cflags "$core")" AR=llvm-ar -k -j"$JOBS" ) >"$WORK/$core.log" 2>&1
     rc=$?
   fi
   # ⚠ TIMEOUT IS ITS OWN VERDICT AND NOT "COMPILE". A core that ran out of clock has objects
@@ -1297,7 +1327,7 @@ for core in "${CORES[@]}"; do
   # as "a GL core, otherwise complete" - the opposite of the truth. The note below quotes the first
   # symbol either way, but the log has to hold all of them for anyone to work from.
   capped clang "${ORBIS_ARCH[@]}" "${objs[@]}" "$WEAK_STUBS" "${KEEP_SYMS[@]}" -Wl,--error-limit=0 \
-        -o "$WORK/$core.elf" "$COMMON_LIB" "$CORE_SUPPORT_LIB" "${MODULE_LIBS[@]}" \
+        -o "$WORK/$core.elf" "$COMMON_LIB" "$CORE_SUPPORT_LIB" "$ORBSDK_PORTLIBS/lib/libz.a" "${MODULE_LIBS[@]}" \
         -lSceNet -lSceUserService >"$WORK/$core.link" 2>&1
   rc=$?
   if timed_out "$rc"; then
