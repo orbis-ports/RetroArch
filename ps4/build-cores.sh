@@ -335,9 +335,9 @@ if [[ ! -f "$COMMON_LIB" ]]; then
     echo "build-cores: no libretro-common objects in $ROOT - build the frontend first" >&2
     exit 1
   fi
-  # The frontend's objects must be orbsdk's: an object built for the ps4-support SDK is a different ABI.
-  if [[ -n "$(find "$ROOT/libretro-common" -name '*.o' ! -newer "$ORBSDK_SYSROOT/.orbsdk-abi" -print -quit)" ]]; then
-    echo "build-cores: $ROOT/libretro-common has objects older than the sysroot; rebuild the frontend" >&2
+  # The frontend's objects must be built on this sysroot's ABI; Makefile.orbis records it in its stamp.
+  if [[ "$(sed -n 's/.*| abi //p' "$ROOT/.ps4-build-config" 2>/dev/null)" != "$ORBSDK_ABI" ]]; then
+    echo "build-cores: the frontend in $ROOT was not built on sysroot ABI $ORBSDK_ABI; rebuild it" >&2
     echo "             ($ORBSDK_ROOT/tests/retroarch/build.sh --clean)" >&2
     exit 1
   fi

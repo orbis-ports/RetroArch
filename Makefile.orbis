@@ -558,7 +558,9 @@ endif
 # The stamp holds the flags; it is rewritten only when they actually change, so a no-op
 # build stays a no-op and a changed switch rebuilds everything that saw it.
 PS4_CONFIG_STAMP := .ps4-build-config
-PS4_CONFIG_NOW   := $(CFLAGS) | $(CXXFLAGS) | $(LIBS)
+# The sysroot's ABI stamp is part of the configuration; ps4/build-cores.sh reads it back.
+ORBSDK_ABI       := $(shell cat $(ORBSDK_SYSROOT)/.orbsdk-abi)
+PS4_CONFIG_NOW   := $(CFLAGS) | $(CXXFLAGS) | $(LIBS) | abi $(ORBSDK_ABI)
 $(shell test "$$(cat $(PS4_CONFIG_STAMP) 2>/dev/null)" = "$(PS4_CONFIG_NOW)" \
   || printf '%s' "$(PS4_CONFIG_NOW)" > $(PS4_CONFIG_STAMP))
 
