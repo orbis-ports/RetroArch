@@ -89,12 +89,10 @@ HAVE_OPENGL_CORE   ?= 1
 # both embed it and make-pkg.sh rejects anything else. CONTENT_LABEL is <=16 chars.
 #
 # The console decides collisions by TITLE_ID: RTRO00001 installs beside the ps4-support build's
-# RTRV00001 instead of replacing it. Its data is /data/retroarch-orbsdk/, because a ps4-support
-# frontend runs a core's constructors itself and would run an orbsdk core's twice.
+# RTRV00001 instead of replacing it. Both use /data/retroarch.
 PS4_TITLE_ID       ?= RTRO00001
 PS4_TITLE_NAME     ?= RetroArch orbsdk
 PS4_CONTENT_LABEL  ?= RETROARCHORBSDK0
-ORBIS_USER_PATH    ?= /data/retroarch-orbsdk/
 
 # ⚠ MOVES WITH THE RELEASE TAG. param.sfo carries it, and the installer compares it against
 # what is already on the console under this title id - a package at the same version is not an
@@ -441,7 +439,6 @@ PS4_APP_STAMP   := $(PS4_APP_BUILD_DATE) $(shell git describe --always --dirty 2
 OC_DEFINES      := -DPS4_APP_BUILD_STAMP='"$(PS4_APP_STAMP)"'
 
 DEFINES += -DRARCH_INTERNAL -DRARCH_CONSOLE -DHAVE_FILTERS_BUILTIN
-DEFINES += -DORBIS_USER_PATH='"$(ORBIS_USER_PATH)"'
 
 ifeq ($(ORBIS_NET_TRACE),1)
   DEFINES += -DORBIS_NET_TRACE

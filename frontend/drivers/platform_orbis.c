@@ -73,11 +73,7 @@
  * path RetroArch creates, rewrites or grows has to resolve under it - which is why the
  * core and core-info directories moved there too. */
 #define EBOOT_PATH "/app0/"
-/* Makefile.orbis sets it, so a second frontend build keeps its own cores, config and info. */
-#ifndef ORBIS_USER_PATH
-#define ORBIS_USER_PATH "/data/retroarch/"
-#endif
-#define USER_PATH ORBIS_USER_PATH
+#define USER_PATH "/data/retroarch/"
 #define CORE_DIR "cores"
 #define CORE_INFO_PATH USER_PATH
 #define CORE_PATH USER_PATH
