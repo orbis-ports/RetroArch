@@ -1,19 +1,11 @@
-# RetroArch for the PlayStation 4 — OpenOrbis toolchain.
+# RetroArch for the PlayStation 4 on orbsdk.
 #
-#   make -f Makefile.orbis -j$(nproc)
+#   make -f Makefile.orbis HAVE_VULKAN=1 HAVE_STATIC_DUMMY=0 HAVE_DYNAMIC=1 -j$(nproc) pkg
 #
-# ⚠ THIS FILE REPLACED AN orbisdev BUILD, and the two are not variants of one thing.
-# The port that stood here from 2018 targeted the orbisdev SDK: $ORBISDEV,
-# --target=x86_64-scei-ps4, crt0.o, orbis-elf-create, make_fself.py, -lorbisPad
-# -lorbisLink -ldebugnet. Nothing else in ~/src-ps4 speaks that toolchain, and
-# orbis-compat — which corrects declarations THIS SDK gets wrong — only exists for
-# OpenOrbis. Keeping both would have meant maintaining the corrections twice.
-# See ps4-mesa-docs docs/retroarch/PLAN.md §1 for what the old port was and why none of it survived.
-#
-# The flags below are a TRANSCRIPTION of orbis-compat/cmake/ps4-openorbis.cmake.
-# That file is normative; this one cannot include it (RetroArch is Makefile-driven),
-# so when it changes, this changes. The comments that explain WHY a flag is what it
-# is live there — only the load-bearing ones are repeated here.
+# orbsdk's tests/retroarch/build.sh is the usual driver. The compiler, the sysroot and the whole
+# link line come from orbsdk (ORBSDK_ROOT, default beside this checkout): orbsdk.pc from the
+# sysroot, Mesa's .pc files from the portlibs prefix, vkloader and ps4-app from orbsdk's runtime/.
+# See orbsdk doc-12 and doc-13.
 
 TARGET             := retroarch_orbis
 
@@ -38,28 +30,10 @@ HAVE_STATIC_DUMMY  ?= 1
 HAVE_DYNAMIC       ?= 0
 
 # ⚠ PHASE 7: THE RADV PORT, AND IT IS OFF BY DEFAULT UNTIL IT DRAWS. With HAVE_VULKAN=1 the
-# frontend links Mesa's RADV as a static ICD and talks to it through orbis-compat's
-# ⚠ THE LOADER MOVED TO orbis-ports/orbis-porting-kit ON 2026-09-18. The overlay keeps include/
-# and the archive; the kit keeps the CMake, this shim and the examples. ORBIS_KIT_DIR is exported by
-# the kit's setup-orbis action and by an SDK bundle's env.sh, and the fallback is where the shim
-# lived before - so a pinned overlay older than that day, or an older bundle, still builds.
-ORBIS_KIT_DIR    ?=
-# ⚠ RECURSIVE (=), NOT IMMEDIATE (:=). ORBIS_COMPAT_DIR is assigned further down this file, so an
-# immediate expansion here would test an empty path and silently pick the wrong arm.
-ORBIS_VKLOADER_DIR = $(if $(wildcard $(ORBIS_KIT_DIR)/vkloader/vkloader.c),$(ORBIS_KIT_DIR)/vkloader,$(ORBIS_COMPAT_DIR)/vkloader)
-
-# vkloader, because this console has no Vulkan loader and cannot have one: the eboot is
-# statically linked, there is no libvulkan.so to dlopen and no icd.d to read.
-#
-#   make -f Makefile.orbis HAVE_VULKAN=1 ...
-#
-# ⚠ THE HEADERS MUST BE THE ONES THE DRIVER WAS BUILT AGAINST. A mismatched vulkan_core.h
-# is a struct-layout bug that compiles cleanly and fails at run time in a way that looks
-# like a driver defect. They come out of the Mesa checkout, not the SDK.
+# frontend links Mesa's RADV as a static ICD and talks to it through orbsdk's vkloader, because
+# this console has no Vulkan loader: the eboot is statically linked, there is no libvulkan.so to
+# dlopen and no icd.d to read. RADV, its headers and zlib come from the portlibs prefix.
 HAVE_VULKAN        ?= 0
-ORBIS_MESA_SRC     ?= $(HOME)/src-ps4/mesa-ps4
-ORBIS_MESA_BUILD   ?= $(ORBIS_MESA_SRC)/build-orbis
-RADV_ARCHIVE       := $(ORBIS_MESA_BUILD)/src/amd/vulkan/libvulkan_radeon.a
 WHOLE_ARCHIVE_LINK ?= 0
 
 # ⚠ PHASE 8: OPENGL ES, AND IT IS OPENGL ON TOP OF THE SAME RADV. There is no GL hardware path
@@ -114,15 +88,11 @@ HAVE_OPENGL_CORE   ?= 1
 # TITLE_ID is AAAA00000 - four letters, five digits - because param.sfo and the content id
 # both embed it and make-pkg.sh rejects anything else. CONTENT_LABEL is <=16 chars.
 #
-# ⚠ THE CONSOLE DECIDES COLLISIONS BY TITLE_ID, NOT BY THE NAME ON SCREEN. Someone who already
-# has a RetroArch build installed and installs this one would have had the old package silently
-# replaced if both carried RTRA00001 - the installer treats a matching title id as an update,
-# not as a second application. Renaming the title alone would not have prevented that, which is
-# why both moved together: RTRV00001 is a different application as far as the system is
-# concerned, so the two sit side by side and either can be removed without touching the other.
-PS4_TITLE_ID       := RTRV00001
-PS4_TITLE_NAME     := RetroArchV
-PS4_CONTENT_LABEL  := RETROARCHV000000
+# The console decides collisions by TITLE_ID: RTRO00001 installs beside the ps4-support build's
+# RTRV00001 instead of replacing it. Both use /data/retroarch.
+PS4_TITLE_ID       ?= RTRO00001
+PS4_TITLE_NAME     ?= RetroArch orbsdk
+PS4_CONTENT_LABEL  ?= RETROARCHORBSDK0
 
 # ⚠ MOVES WITH THE RELEASE TAG. param.sfo carries it, and the installer compares it against
 # what is already on the console under this title id - a package at the same version is not an
@@ -149,81 +119,40 @@ PS4_CA_BUNDLE      := ps4/cacert.pem
 ORBIS_NET_TRACE    ?= 0
 
 # ---------------------------------------------------------------------------
-# Toolchain and the platform overlay.
+# orbsdk: the pinned clang, the sysroot, the portlibs prefix and the SDK's tools, from its env.sh.
 # ---------------------------------------------------------------------------
-OO_PS4_TOOLCHAIN   ?= $(HOME)/.local/opt/openorbis
-ORBIS_COMPAT_DIR   ?= $(HOME)/src-ps4/orbis-compat
-TOOLCHAIN          := $(OO_PS4_TOOLCHAIN)
-
-ifeq ($(wildcard $(TOOLCHAIN)/link.x),)
-  $(error OpenOrbis toolchain not found at '$(TOOLCHAIN)'. Set OO_PS4_TOOLCHAIN.)
+ORBSDK_ROOT        ?= $(abspath $(CURDIR)/../orbsdk)
+ifeq ($(wildcard $(ORBSDK_ROOT)/scripts/env.sh),)
+  $(error no orbsdk at '$(ORBSDK_ROOT)'. Set ORBSDK_ROOT.)
+endif
+ORBSDK_ENV := $(shell bash -c 'source "$(ORBSDK_ROOT)/scripts/env.sh" >/dev/null 2>&1 && \
+  printf "%s %s %s %s" "$$ORBSDK_SYSROOT" "$$ORBSDK_PORTLIBS" "$$ORBSDK_LLVM_BIN" "$$ORBSDK_SDK"')
+ORBSDK_SYSROOT     ?= $(word 1,$(ORBSDK_ENV))
+ORBSDK_PORTLIBS    ?= $(word 2,$(ORBSDK_ENV))
+ORBSDK_LLVM_BIN    ?= $(word 3,$(ORBSDK_ENV))
+ORBSDK_SDK         ?= $(word 4,$(ORBSDK_ENV))
+ifeq ($(wildcard $(ORBSDK_SYSROOT)/.orbsdk-sysroot),)
+  $(error no orbsdk sysroot at '$(ORBSDK_SYSROOT)'. Run $(ORBSDK_ROOT)/scripts/build-sysroot.sh.)
 endif
 
-# ⚠ orbis-compat is not optional and not a convenience. The SDK ships musl's headers
-# over Sony's FreeBSD-derived implementation, and the two disagree structurally: four
-# pthread types are declared 4 bytes where Sony writes 8 (measured on hardware), and
-# the libc++/SDK include order decides whether std::abs(float) silently truncates to
-# int. Building without the overlay compiles and is wrong.
-ORBIS_COMPAT_LIB   := $(ORBIS_COMPAT_DIR)/build/liborbis-compat.a
-
-# ⚠ THE libc16 OBJECTS, AND THIS BUILD HAS TO NAME THEM ITSELF. This Makefile is a transcription of
-# the CMake toolchain file, which puts these on every executable's link line - a transcription that
-# stops at the archive gets a 32-bit mbtowc under regcomp/regexec/vfscanf, whose wchar_t slot on
-# the stack is two bytes. libgallium references regcomp for driconf, so this frontend is squarely
-# in scope. Empty against an overlay from before 2026-09-18, which has no 32-bit wide members
-# either, so the two halves cannot be out of step.
-ORBIS_LIBC16_OBJS  = $(wildcard $(ORBIS_COMPAT_DIR)/build/libc16/libc16_*.o)
-ifeq ($(wildcard $(ORBIS_COMPAT_DIR)/include/orbis_prefix.h),)
-  $(error orbis-compat not found at '$(ORBIS_COMPAT_DIR)'. Set ORBIS_COMPAT_DIR.)
-endif
-
-# ⚠ AND THE KIT'S RUNTIME LIBRARY, WHICH IS A SECOND ARCHIVE AND IS LINKED THE OPPOSITE WAY.
-# liborbis-compat.a is the CORRECTION roof and is force-loaded, because nothing references an
-# interposer. liborbis-runtime.a is the API a program CALLS BY NAME - here ps4/orbis_crash_handlers.cpp
-# names orbis::installCrashHandlers - so it goes on the line WITHOUT --whole-archive and only the
-# members something wants are linked. Measured 2026-09-20 with `ld.lld --why-extract` on this exact
-# link: ONE member, orbis_boot.cpp.obj, pulled by ps4/orbis_crash_handlers.o, out of 1099 extractions.
-# Not ime, not data, and NOT jit: nothing in this executable references the arena, and llvm-nm over
-# the linked .elf finds no orbis_jit_* in it. The arena reaches the .prx modules, where the
-# recompilers that want it live, and this frontend carries only the crash handler it asked for.
-#
-# ⚠ BOTH FILES WERE MEMBERS OF liborbis-compat.a UNTIL 2026-09-20 and arrived through
-# --whole-archive, which is why this Makefile never had to name them. orbis-compat/README.md §1.1
-# has the per-member table; the short version is that a member defining only orbis_* names cannot be
-# reached except by a program that writes one of them down, and force-loading it into the
-# conformance suite and both of the kit's examples was the cost of keeping it in a libc overlay.
-#
-# ⚠ RECURSIVE (=), NOT IMMEDIATE (:=), for the same reason ORBIS_VKLOADER_DIR above is: the value
-# depends on ORBIS_KIT_DIR and on ORBIS_COMPAT_DIR, and ORBIS_COMPAT_DIR is assigned in this very
-# block. The second arm is the bundle layout, where the kit's runtime/ is staged next to the
-# toolchain file as orbis-compat/runtime/ - the same path ps4-openorbis.cmake defaults to.
-ORBIS_RUNTIME_DIR  = $(if $(wildcard $(ORBIS_KIT_DIR)/runtime/include/orbis_jit.h),$(ORBIS_KIT_DIR)/runtime,$(ORBIS_COMPAT_DIR)/runtime)
-ORBIS_RUNTIME_LIB  = $(ORBIS_RUNTIME_DIR)/build/liborbis-runtime.a
+# The sysroot's .pc files, then the portlibs'; both are relocatable, so no sysroot is prepended.
+ORBSDK_PC = PKG_CONFIG_LIBDIR=$(ORBSDK_PORTLIBS)/lib/pkgconfig:$(ORBSDK_SYSROOT)/usr/lib/pkgconfig \
+            PKG_CONFIG_SYSROOT_DIR= pkg-config
 
 UNAME_S := $(shell uname -s)
 ifeq ($(UNAME_S),Darwin)
-  OO_BINDIR := $(TOOLCHAIN)/bin/macos
+  OO_BINDIR := $(ORBSDK_SDK)/bin/macos
 else
-  OO_BINDIR := $(TOOLCHAIN)/bin/linux
+  OO_BINDIR := $(ORBSDK_SDK)/bin/linux
 endif
-
-# ⚠ THE TOOL IS NOT CALLED THE SAME THING ON BOTH HOSTS. bin/macos ships `create-fself-macos`;
-# bin/linux ships `create-fself`. This Makefile named the Linux spelling unconditionally and a
-# macOS build got as far as linking the ELF before dying with
-# "create-fself: No such file or directory" - after the whole compile, which is the most expensive
-# place to learn it. The CMake toolchain file has looked for both names since the macOS port;
-# this is the same lookup for the build that does not use it.
 CREATE_FSELF := $(firstword $(wildcard $(OO_BINDIR)/create-fself $(OO_BINDIR)/create-fself-macos))
 
-# stat(1) is not one program. GNU takes -c, BSD/macOS takes -f, and this line only prints a size -
-# so it falls back rather than failing, but it printed "stat: illegal option -- c" and an empty
-# number on every macOS build until now.
 STAT_SIZE = $$(stat -c %s $(1) 2>/dev/null || stat -f %z $(1) 2>/dev/null || echo '?')
 
-CC  := clang
-CXX := clang++
-LD  := clang
-AR  := llvm-ar
+CC  := $(ORBSDK_LLVM_BIN)/clang
+CXX := $(ORBSDK_LLVM_BIN)/clang++
+LD  := $(ORBSDK_LLVM_BIN)/clang
+AR  := $(ORBSDK_LLVM_BIN)/llvm-ar
 
 # ---------------------------------------------------------------------------
 # Feature set.
@@ -462,131 +391,39 @@ Build the two packages separately.)
 endif
 
 # ---------------------------------------------------------------------------
-# Flags — transcribed from orbis-compat/cmake/ps4-openorbis.cmake.
+# Flags: cmake/orbsdk.cmake's, for a Makefile. The sysroot alone decides the headers and libraries:
+# no -isystem order, no host /usr/include. orbis_prefix.h is the overlay's forced include for C++.
 # ---------------------------------------------------------------------------
-# _BSD_SOURCE: the SDK libc is musl, which hides POSIX declarations when
-# __STRICT_ANSI__ is set — which -std=cNN always sets.
-# ORBIS/__ORBIS__/__PS4__/PS4: RetroArch's own ifdefs key off ORBIS
-# (libretro-common/dynamic/dylib.c), the overlay's off __PS4__. Both, always.
-# ⚠ -nostdsysteminc: THE BUILD HOST'S HEADERS ARE NOT PART OF THIS PLATFORM.
-# -isysroot does NOT stop clang searching /usr/include. Measured directly:
-#
-#     clang --target=x86_64-pc-freebsd12-elf -isysroot $(TOOLCHAIN) ... -E
-#       -> # 1 "/usr/include/GLES3/gl3.h"
-#
-# So a header the SDK, the overlay and Mesa all lack is silently taken from the machine doing
-# the building - this Linux desktop - and the result compiles, links and runs. That is how
-# mupen64plus_next built here for weeks and never once in CI, where there is no libgles-dev to
-# fall back to. The accident held only because those particular headers are Khronos's and
-# near-identical; nothing guarantees the next one will be.
-#
-# ⚠ -nostdinc, NOT -nostdsysteminc. The latter is a -cc1 flag; the driver rejects it outright,
-# and passing it as `-Xclang -nostdsysteminc` is accepted and does NOT work - measured, the host
-# GLES header still resolved. -nostdinc is the driver flag that actually drops the implicit
-# directories, and it drops clang's own builtin directory with them, so that one is added back
-# by hand as CLANG_RESOURCE_INC.
-#
-# ⚠ AND IT GOES LAST. Put ahead of the SDK it would answer <stddef.h> from clang's copy instead
-# of the SDK's, quietly changing which definitions this port is built against. Last means "only
-# when nothing else has it", which is the role it had before this flag existed.
-ARCHFLAGS := --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables \
-             -isysroot $(TOOLCHAIN) -nostdinc \
-             -DORBIS -D__ORBIS__ -D__PS4__ -DPS4 -D_BSD_SOURCE=1
+ORBSDK_TARGET := --target=x86_64-unknown-freebsd11 --sysroot=$(ORBSDK_SYSROOT)
+ARCHFLAGS     := $(ORBSDK_TARGET) $(shell $(ORBSDK_PC) --cflags orbsdk)
+C_INCLUDES    :=
+CXX_INCLUDES  := -include orbis_prefix.h
 
-# ⚠ THE OVERLAY GOES AHEAD OF THE SDK, AND MUST. It corrects musl declarations by
-# defining musl's own __DEFINED_<name> guards before bits/alltypes.h is reached.
-# Behind the SDK's directory it would compile, do nothing, and say nothing.
-CLANG_RESOURCE_INC := $(shell $(CC) -print-resource-dir)/include
+INCDIRS += -I. -Ideps -Ilibretro-common/include -Ideps/rcheevos/include
 
-# ⚠ AND THE KIT'S RUNTIME HEADERS WITH IT. <orbis_jit.h> and <orbis_boot.h> were answered from the
-# overlay's include/ on every command line until 2026-09-20 and are the kit's now;
-# ps4/orbis_crash_handlers.cpp says `#include <orbis_boot.h>` unchanged, which is the whole point of
-# putting the directory here rather than editing the sources.
-C_INCLUDES   := -isystem $(ORBIS_COMPAT_DIR)/include -isystem $(ORBIS_RUNTIME_DIR)/include \
-                -isystem $(TOOLCHAIN)/include \
-                -isystem $(CLANG_RESOURCE_INC)
-
-# ⚠ AND FOR C++, libc++ GOES AHEAD OF BOTH. libc++ ships C-header wrappers that
-# #include_next the platform header and add the C++ overloads; the float abs()
-# overloads live in libc++'s <stdlib.h>. With the C directory first, std::abs(float)
-# resolves to musl's int abs(int) and truncates — silently, at every call site.
-# orbis_prefix.h (<stddef.h> + <stdint.h>, nothing else) is needed because the SDK's
-# own orbis/*.h are not self-contained.
-CXX_INCLUDES := -isystem $(TOOLCHAIN)/include/c++/v1 \
-                -isystem $(ORBIS_COMPAT_DIR)/include -isystem $(ORBIS_RUNTIME_DIR)/include \
-                -isystem $(TOOLCHAIN)/include \
-                -isystem $(CLANG_RESOURCE_INC) \
-                -include orbis_prefix.h
-
-INCDIRS += -I. -Ideps -Ilibretro-common/include -Ideps/rcheevos/include \
-           -I$(ORBIS_COMPAT_DIR)/include
-
-# Mesa built with -Dshader-cache=enabled needs compression, and on this target zlib comes from Mesa's own
-# subproject rather than the SDK. Present only in such a build; absent, the link is unchanged.
-MESA_ZLIB_ARCHIVE := $(wildcard $(ORBIS_MESA_BUILD)/subprojects/zlib-*/libz.a)
-
+# Mesa from the portlibs prefix (orbsdk decision-17). Its headers go ahead of the sysroot's, which
+# carry Piglet's EGL and GLES2. The GL group already holds RADV, so it replaces the Vulkan line.
+ORBSDK_VKLOADER_DIR := $(ORBSDK_ROOT)/runtime/vkloader
 ifeq ($(HAVE_VULKAN),1)
-  ifeq ($(wildcard $(RADV_ARCHIVE)),)
-    $(error No RADV archive at $(RADV_ARCHIVE). Build it with mesa-ps4's build.sh, or set ORBIS_MESA_BUILD.)
-  endif
-  # The driver's own headers first, and the loader's, which declares vk_icdGetInstanceProcAddr.
-  INCDIRS += -I$(ORBIS_MESA_SRC)/include -I$(ORBIS_VKLOADER_DIR)
-  # ⚠ ONE ARCHIVE, NOT THREE. meson merges addrlib and amd_common into libvulkan_radeon.a
-  # and also emits them separately; adding those produces a thousand duplicate-symbol
-  # errors that read as a broken driver. --whole-archive because a statically linked driver
-  # must have all of itself present - nothing later will dlopen the members the linker
-  # decided were unreachable.
-  RADV_LINK := -Wl,--whole-archive $(RADV_ARCHIVE) -Wl,--no-whole-archive $(MESA_ZLIB_ARCHIVE)
+  ORBSDK_MESA_PC := orbis-mesa-vulkan
 endif
-
-# ⚠ ONE GL STACK, TWO FLAVOURS. Everything below - the archives, the link script, the context
-# driver object - is about Mesa being in the link at all, which is true for either flavour. Only
-# the -D that decides ES-versus-desktop differs, and Makefile.common emits that.
 ifneq ($(filter 1,$(HAVE_OPENGLES) $(HAVE_OPENGL_CORE)),)
-  GALLIUM_ARCHIVE := $(wildcard $(ORBIS_MESA_BUILD)/src/gallium/targets/dri/libgallium-*.a)
-  ifeq ($(GALLIUM_ARCHIVE),)
-    $(error No gallium archive under $(ORBIS_MESA_BUILD)/src/gallium/targets/dri - build mesa-ps4 with the OpenGL arm.)
+  ORBSDK_MESA_PC := orbis-mesa-gl
+endif
+ifneq ($(ORBSDK_MESA_PC),)
+  # tests/retroarch/build.sh also runs orbis-portlib.sh check, which compares the ABI stamp.
+  ifeq ($(wildcard $(ORBSDK_PORTLIBS)/lib/pkgconfig/$(ORBSDK_MESA_PC).pc),)
+    $(error no $(ORBSDK_MESA_PC).pc in $(ORBSDK_PORTLIBS). Run $(ORBSDK_ROOT)/tools/orbis-portlib.sh build orbis-mesa.)
   endif
-  # ⚠ ONE GROUP, AND RADV GOES INSIDE IT. zink calls into the ICD and the ICD's own runtime
-  # calls back out, so the archives are mutually recursive and a single pass does not resolve
-  # them. This is mesa-ps4's own link line (build-support/orbis/tools/gllinkprobe.sh), which
-  # exists precisely so a title does not have to rediscover it.
-  ORBIS_GL_LINK := -Wl,--start-group \
-                   $(ORBIS_MESA_BUILD)/src/egl/libEGL.a \
-                   $(ORBIS_MESA_BUILD)/src/mesa/glapi/es2api/libGLESv2.a \
-                   $(ORBIS_MESA_BUILD)/src/mesa/glapi/es1api/libGLESv1_CM.a \
-                   $(GALLIUM_ARCHIVE) \
-                   -Wl,--whole-archive $(RADV_ARCHIVE) -Wl,--no-whole-archive \
-                   $(MESA_ZLIB_ARCHIVE) \
-                   -Wl,--end-group
-  # ⚠ libgallium CARRIES ITS OWN COPY OF PARTS OF THE VULKAN RUNTIME, because zink is a Vulkan
-  # client - vk_enum_to_str.c ends up in both archives. Without this the link fails on symbols
-  # that are genuinely defined twice and identically.
-  ORBIS_GL_LDFLAGS := -Wl,--allow-multiple-definition
-  # RADV is already inside the group above; adding it twice is a thousand duplicate symbols.
-  RADV_LINK :=
+  INCDIRS   += $(shell $(ORBSDK_PC) --cflags $(ORBSDK_MESA_PC)) -I$(ORBSDK_VKLOADER_DIR)
+  MESA_LINK := $(shell $(ORBSDK_PC) --libs $(ORBSDK_MESA_PC))
+  MESA_DEPS := $(wildcard $(ORBSDK_PORTLIBS)/lib/libvulkan_radeon.a $(ORBSDK_PORTLIBS)/lib/libgallium-*.a)
 endif
 
-# ⚠ THE LOG CHANNEL IS ADOPTED BY NAMING ITS SOURCE, which is how orbis-compat/optional
-# is meant to be used: it is POLICY, not correction, so it is deliberately NOT inside
-# liborbis-compat.a. ps4_app.cpp decides that a dying process idles rather than returns,
-# and which file on /data the overlay's own lines land in. It registers into orbis_log.h's
-# hooks, which is how the overlay's corrections get a channel without knowing this file
-# exists.
-#
-# ⚠ ps4/oc_netlog.o WAS ON THIS LINE UNTIL 2026-09-20. It built orbis-compat's
-# optional/orbis_netlog.cpp, the UDP transport under the log channel, and both that file and
-# its header are deleted - the log is a file on /data now. Nothing here links -lSceNet for
-# logging any more; libretro-common/net/net_compat.c is what calls sceNetInit() on this
-# platform, and it is the only caller left.
-ORBIS_COMPAT_OBJ := ps4/oc_ps4_app.o ps4/ps4_log.o ps4/ps4_mem.o ps4/ps4_video_out.o
-
-# ⚠ APPENDED AFTER THE := ABOVE, for the fourth time in this file and the same reason
-# every time: a `+=` that runs before the assignment it means to extend is thrown away.
-# This one cost an "undefined symbol: vkGetInstanceProcAddr" for a function whose source
-# file was sitting right there, simply never compiled.
+# ps4_app.cpp: the log tee, /app0/ps4-run.cfg and the termination policy (orbsdk runtime/ps4-app).
+ORBSDK_OBJ := ps4/orbsdk_ps4_app.o ps4/ps4_log.o ps4/ps4_mem.o ps4/ps4_video_out.o
 ifeq ($(HAVE_VULKAN),1)
-  ORBIS_COMPAT_OBJ += ps4/oc_vkloader.o ps4/oc_vkthunks.o
+  ORBSDK_OBJ += ps4/orbsdk_vkloader.o ps4/orbsdk_vkthunks.o
 endif
 
 # Makefile.common has no arm for this console, so the context driver is named here - the same
@@ -594,13 +431,11 @@ endif
 ifneq ($(filter 1,$(HAVE_OPENGLES) $(HAVE_OPENGL_CORE)),)
   OBJ += gfx/drivers_context/orbis_gl_ctx.o
 endif
-OBJ += $(ORBIS_COMPAT_OBJ)
+OBJ += $(ORBSDK_OBJ)
 
-# What the first log line says the console is running. PS4_NETLOG_HOST and PS4_NETLOG_PORT
-# were defined here too until 2026-09-20 and are gone with the UDP sink they aimed; where the
-# log goes is now a path on /data, chosen at run time (ORBIS_APP_LOG in /data/orbis-env.txt)
-# rather than compiled in, so there is nothing left for a build to configure about it.
-PS4_APP_STAMP   := $(shell date -u '+%Y-%m-%d %H:%M') $(shell git rev-parse --short HEAD 2>/dev/null)$(shell git diff --quiet 2>/dev/null || echo -dirty)
+# What the first log line says the console is running. The date can be pinned to compare builds.
+PS4_APP_BUILD_DATE ?= $(shell date -u '+%Y-%m-%d %H:%M')
+PS4_APP_STAMP   := $(PS4_APP_BUILD_DATE) $(shell git describe --always --dirty 2>/dev/null || echo no-git)
 OC_DEFINES      := -DPS4_APP_BUILD_STAMP='"$(PS4_APP_STAMP)"'
 
 DEFINES += -DRARCH_INTERNAL -DRARCH_CONSOLE -DHAVE_FILTERS_BUILTIN
@@ -625,22 +460,8 @@ OBJ     += ps4/orbis_alloc_probe.o
 # instrumenting for costs the run and the reproduction.
 OBJ     += ps4/orbis_watchdog.o
 
-# ⚠ THE FRONTEND HAS THE SAME libc++abi DEFECT THE CORES DO, so it gets the same correction.
-# retroarch_orbis.elf carries the identical GuardObject<...PlatformThreadID...> instantiation and
-# the identical `movl $0x14, %edi` - syscall 20, getpid - because this SDK's bits/syscall.h aliases
-# SYS_gettid to __NR_getpid and libc++.a is shipped prebuilt with that baked in. Two threads
-# racing on ONE function-local static are then read as one thread recursing, and libc++abi aborts
-# a process that was doing nothing wrong. A plain object rather than an archive member on purpose:
-# there is one frontend and it always wants this, so there is nothing to select. It defines all
-# three entry points, which is every strong symbol in libc++.a's cxa_guard.cpp.o, so that member
-# is never pulled and nothing is defined twice. ps4/orbis_cxa_guard.c carries the measurement.
-#
-# ⚠ NOT LINKED HERE ANY MORE, AS OF 2026-09-18. orbis-compat carries this correction now, and this
-# frontend links that archive with --whole-archive - so adding the object as well is a duplicate
-# definition and a failed link, not a belt-and-braces. The FILE stays because ps4/build-cores.sh
-# still compiles it into each core's support archive: a core is a .prx linked on demand with the
-# cores' own flags, which is a different link model and a separate decision.
-# OBJ     += ps4/orbis_cxa_guard.o
+# The libc++abi guard correction (ps4/orbis_cxa_guard.c) is not linked here: orbsdk's libc-fixes
+# carries it in the whole archive. ps4/build-cores.sh still compiles it for the cores.
 
 # ⚠ -Werror IS DELIBERATELY OFF, and the old build's was load-bearing for nothing:
 # it was only ever exercised by a CI job that linked HAVE_STATIC_DUMMY against stub
@@ -682,17 +503,7 @@ else
 endif
 
 # ---------------------------------------------------------------------------
-# Link.
-#
-# --no-rosegment: modern ld.lld emits a separate, non-page-aligned read-only
-# PT_LOAD. The PS4 loader rounds segment sizes to 0x1000 and maps raw p_vaddr, so
-# that extra segment overlaps the text segment and the image is rejected.
-#
-# --whole-archive on orbis-compat: nothing REFERENCES an interposer. backtrace,
-# __mmap and the rest exist to be preferred over the SDK's definitions, and a linker
-# pulls an archive member in only when something already wants it.
-#
-# crt1.o last, after the SDK libs — the order the SDK's own link rule uses.
+# Link. The flags and the runtime come from orbsdk.pc, below.
 # ---------------------------------------------------------------------------
 # -lSceNet started here for the log channel - ps4_app tees every line over a UDP datagram to
 # the dev host, and that is the only channel that says anything when the console is not next
@@ -710,52 +521,25 @@ endif
 PS4_LIBS := -lSceVideoOut -lScePad -lSceAudioOut -lSceUserService -lSceKeyboard -lSceMouse \
             -lSceSystemService -lSceSysmodule -lSceIme -lSceNet
 
-# ⚠ APPENDED HERE AND NOT WHERE HAVE_VULKAN IS HANDLED, because PS4_LIBS is a := assignment
-# further down the file than that block: appending up there is overwritten by the line
-# above. The same shape of mistake as the HAVE_STATIC_DUMMY ordering earlier in this file,
-# and worth the second comment.
-#
-# The RADV archive drives the GNM ring itself - it submits command buffers and sets the
-# shader stages - so libSceGnmDriver is a dependency of the DRIVER rather than of any
-# particular frontend, and orbis-compat's vkloader declares it the same way.
-ifeq ($(HAVE_VULKAN),1)
-  PS4_LIBS += -lSceGnmDriver
+# Mesa's .pc files add -lSceGnmDriver and -lSceVideoOut for the driver.
+
+# orbsdk.pc is the whole link: its flags, orbis.ld, the overlay and orbsdk's replacements (whole
+# archive), the libc16 objects, liborbis, libc++, libc, libkernel and crt1.o. Mesa and the SDK's
+# stub libraries go ahead of it, so liborbis and libc resolve what they leave undefined.
+ORBSDK_LIBS := $(shell $(ORBSDK_PC) --libs orbsdk)
+ifeq ($(ORBSDK_LIBS),)
+  $(error pkg-config found no orbsdk.pc in $(ORBSDK_SYSROOT)/usr/lib/pkgconfig)
 endif
 
-# ⚠ THE LINKER SCRIPT CHANGES WHEN MESA'S GL COMES IN, AND GETTING IT WRONG PRODUCES A BINARY
-# THE CONSOLE REFUSES TO START WITH NOTHING IN ANY LOG. Mesa builds with -fdata-sections, so
-# .tdata.* arrives as an orphan section; under the SDK's own link.x lld places it ahead of
-# .data.rel.ro and the ALIGN(0x4000) that should start the RW segment stops starting anything.
-# The loader then says "segment #1 is not page aligned" and the user sees "Cannot start the
-# application". orbis-compat's script is the same one with that hole closed - see the note in
-# mesa-ps4's build-support/orbis/tools/gllinkprobe.sh, which paid for this discovery.
-ifneq ($(filter 1,$(HAVE_OPENGLES) $(HAVE_OPENGL_CORE)),)
-  # The linker script moved to orbis-ports/orbis-porting-kit with the rest of cmake/ on
-  # 2026-09-18; the fallback is the overlay, which carried it until then. Recursive `=` for the
-  # same reason as ORBIS_VKLOADER_DIR: ORBIS_COMPAT_DIR is assigned further down this file.
-  ORBIS_LINK_SCRIPT = $(if $(wildcard $(ORBIS_KIT_DIR)/cmake/orbis-tls.ld),$(ORBIS_KIT_DIR)/cmake/orbis-tls.ld,$(ORBIS_COMPAT_DIR)/cmake/orbis-tls.ld)
-else
-  ORBIS_LINK_SCRIPT := $(TOOLCHAIN)/link.x
-endif
-
-LDFLAGS := -nostdlib -fuse-ld=lld -pie --target=x86_64-pc-freebsd12-elf \
-           -Wl,-m,elf_x86_64 -Wl,--script=$(ORBIS_LINK_SCRIPT) $(ORBIS_GL_LDFLAGS) \
-           -Wl,--eh-frame-hdr -Wl,--no-rosegment \
-           -L$(TOOLCHAIN)/lib -Lcores -Lbuild
+# ORBSDK_LINK_EXTRA: e.g. -Wl,--why-extract=<file> for tools/check-wchar-link.sh.
+LDFLAGS := $(ORBSDK_TARGET) -Lcores -Lbuild $(ORBSDK_LINK_EXTRA)
 
 ifeq ($(WHOLE_ARCHIVE_LINK),1)
   WHOLE_START := -Wl,--whole-archive
   WHOLE_END   := -Wl,--no-whole-archive
 endif
 
-# ⚠ THE RUNTIME ARCHIVE SITS AFTER THE OVERLAY AND BEFORE -lc, AND BOTH SIDES MATTER. It calls the
-# overlay (orbis_env_get, orbis_report, orbis_log, orbis::mmapDirectDescribe) and never the reverse,
-# so it reads in dependency order; and orbis_jit.c and orbis_boot.cpp reference memcpy, snprintf,
-# sigaction and setlocale, which an archive placed behind -lc would not get.
-LIBS := $(CORE_LIB) $(ORBIS_GL_LINK) $(RADV_LINK) $(PS4_LIBS) \
-        -Wl,--whole-archive $(ORBIS_COMPAT_LIB) -Wl,--no-whole-archive $(ORBIS_LIBC16_OBJS) \
-        $(ORBIS_RUNTIME_LIB) \
-        -lc -lkernel -lc++ -lc++abi -lunwind $(TOOLCHAIN)/lib/crt1.o
+LIBS := $(CORE_LIB) $(MESA_LINK) $(PS4_LIBS) $(ORBSDK_LIBS)
 
 # ---------------------------------------------------------------------------
 # Rules.
@@ -797,9 +581,9 @@ CXXFLAGS:  $(CXXFLAGS)
 LD:        $(LD)
 LDFLAGS:   $(LDFLAGS)
 LIBS:      $(LIBS)
-TOOLCHAIN: $(TOOLCHAIN)
-OVERLAY:   $(ORBIS_COMPAT_DIR)
-RUNTIME:   $(ORBIS_RUNTIME_DIR)
+ORBSDK:    $(ORBSDK_ROOT)
+SYSROOT:   $(ORBSDK_SYSROOT)
+PORTLIBS:  $(ORBSDK_PORTLIBS)
 OBJ:       $(OBJ)
 endef
 export INFO
@@ -819,28 +603,17 @@ info:
 	@$(if $(Q), $(shell echo echo CC $<),)
 	$(Q)$(CC) $(CFLAGS) -c $(OBJOUT)$@ $<
 
-ps4/oc_ps4_app.o: $(ORBIS_COMPAT_DIR)/optional/ps4_app.cpp
+ps4/orbsdk_ps4_app.o: $(ORBSDK_ROOT)/runtime/ps4-app/ps4_app.cpp
 	@$(if $(Q), $(shell echo echo CXX $<),)
 	$(Q)$(CXX) $(CXXFLAGS) $(OC_DEFINES) -c $(OBJOUT)$@ $<
 
-ps4/oc_vkloader.o: $(ORBIS_VKLOADER_DIR)/vkloader.c
+ps4/orbsdk_vkloader.o: $(ORBSDK_VKLOADER_DIR)/vkloader.c
 	@$(if $(Q), $(shell echo echo CC $<),)
 	$(Q)$(CC) $(CFLAGS) -c $(OBJOUT)$@ $<
 
-ps4/oc_vkthunks.o: $(ORBIS_VKLOADER_DIR)/vkthunks.c
+ps4/orbsdk_vkthunks.o: $(ORBSDK_VKLOADER_DIR)/vkthunks.c
 	@$(if $(Q), $(shell echo echo CC $<),)
 	$(Q)$(CC) $(CFLAGS) -c $(OBJOUT)$@ $<
-
-$(ORBIS_COMPAT_LIB):
-	$(error orbis-compat is not built: no $(ORBIS_COMPAT_LIB). Run ./build.sh in $(ORBIS_COMPAT_DIR).)
-
-# ⚠ AND THE SAME REFUSAL FOR THE RUNTIME ARCHIVE, BECAUSE THE FAILURE WITHOUT IT IS FAR FROM HERE.
-# An archive linked on demand that does not exist is not a link error naming the archive: lld is
-# handed a path that is not there, and if it were merely absent from the line the failure would be
-# `undefined symbol: orbis_jit_alloc` in an object 300 lines of output later. One line here says
-# which command to run instead.
-$(ORBIS_RUNTIME_LIB):
-	$(error the kit's runtime library is not built: no $(ORBIS_RUNTIME_LIB). Run $(ORBIS_RUNTIME_DIR)/build.sh.)
 
 # ⚠ SAY WHAT WAS BUILT, EVERY LINK. The three switches below are invisible in the result: the ELF is
 # the same size either way, the .pkg is byte-for-byte the same size as the previous day's, and a
@@ -872,97 +645,40 @@ $(ORBIS_RUNTIME_LIB):
 define ORBIS_BUILD_SUMMARY
    cores:    $(if $(filter 1,$(HAVE_DYNAMIC)),.prx modules via sceKernelLoadStartModule,STATIC DUMMY ONLY - the core list will be empty)
    dummy:    HAVE_STATIC_DUMMY=$(HAVE_STATIC_DUMMY)
-   vulkan:   $(if $(filter 1,$(HAVE_VULKAN)),RADV linked from $(RADV_ARCHIVE),OFF - software rendering only)
+   vulkan:   $(if $(filter 1,$(HAVE_VULKAN)),RADV linked from $(ORBSDK_PORTLIBS)/lib,OFF - software rendering only)
    gl:       $(if $(filter 1,$(HAVE_OPENGLES)),OpenGL ES over zink - video driver gl,$(if $(filter 1,$(HAVE_OPENGL_CORE)),DESKTOP OpenGL over zink - video drivers gl and glcore,OFF))
    package:  $(PS4_TITLE_ID) / $(PS4_TITLE_NAME)
 endef
 export ORBIS_BUILD_SUMMARY
 
-# ⚠ THE RADV ARCHIVE IS A PREREQUISITE, AND LEAVING IT OUT COST AN AFTERNOON. The link line pulls
-# $(RADV_ARCHIVE) in through $(LIBS), but make cannot see that: a rebuilt driver left the .elf
-# untouched, `make pkg` reported success, and the package shipped the PREVIOUS driver. Measured
-# 2026-08-31 - four rounds of "the fix did not take" on hardware, each one a rebuilt Mesa that never
-# reached the console, while ccache served an object whose __TIME__ stamp still read the old build
-# and made the log agree with the wrong answer. Two independent things saying "unchanged" is what
-# made it survive that long.
-$(TARGET).elf: $(OBJ) $(ORBIS_COMPAT_LIB) $(ORBIS_RUNTIME_LIB) \
-               $(if $(filter 1,$(HAVE_VULKAN)),$(RADV_ARCHIVE)) \
-               $(if $(filter 1,$(HAVE_OPENGLES) $(HAVE_OPENGL_CORE)),$(GALLIUM_ARCHIVE))
+# Mesa's archives and the sysroot's ABI stamp are prerequisites: make cannot see what the link line
+# pulls in, and a rebuilt driver would otherwise leave the .elf untouched.
+$(TARGET).elf: $(OBJ) $(MESA_DEPS) $(ORBSDK_SYSROOT)/.orbsdk-abi
 	@$(if $(Q), $(shell echo echo LD $@),)
 	$(Q)$(LD) $(OBJ) $(LDFLAGS) $(LIBS) -o $@
 	@echo "== $@"
 	@echo "$$ORBIS_BUILD_SUMMARY"
-	@if [ "$(HAVE_VULKAN)" = "1" ]; then \
-	   echo "   driver:   built $$(date -r $(RADV_ARCHIVE) '+%Y-%m-%d %H:%M:%S') - $(call STAT_SIZE,$(RADV_ARCHIVE)) bytes"; \
-	 fi
 
-# create-fself turns the ELF into an Orbis ELF and the eboot.bin a console expects.
-# unemups4 loads the plain .elf directly, so the eboot is only the hardware path.
-# PAID 0x3800000000000011 is the value every OpenOrbis sample uses for homebrew.
-#
-# ⚠ create-fself READS OO_PS4_TOOLCHAIN FROM THE ENVIRONMENT and refuses without it, even though
-# it is being invoked by absolute path out of that very toolchain. The `pkg` target below already
-# passes it; this one did not, so the build linked the ELF, failed here with status 255, and left
-# the PREVIOUS DAY'S eboot.bin and .pkg sitting beside a freshly linked .elf. Measured 2026-08-23:
-# a package that would have been installed as "the rebuild" and was nothing of the kind.
-#
-# It only ever worked because the shell that ran make happened to have the variable exported.
+# create-fself reads OO_PS4_TOOLCHAIN from the environment even when called by absolute path.
 eboot.bin: $(TARGET).elf
 	@$(if $(Q), $(shell echo echo FSELF $@),)
 	$(Q)test -n "$(CREATE_FSELF)" || { echo "!! no create-fself or create-fself-macos in $(OO_BINDIR)" >&2; exit 1; }
-	$(Q)OO_PS4_TOOLCHAIN=$(TOOLCHAIN) $(CREATE_FSELF) -in=$(TARGET).elf -out=$(TARGET).oelf \
+	$(Q)OO_PS4_TOOLCHAIN=$(ORBSDK_SDK) $(CREATE_FSELF) -in=$(TARGET).elf -out=$(TARGET).oelf \
 		--eboot $@ --paid 0x3800000000000011 >/dev/null
 
-# ⚠ THE .pkg IS THE ONLY THING A CONSOLE CAN INSTALL. eboot.bin alone is what unemups4
-# loads; hardware wants a fake-signed package around it. The recipe is not reimplemented
-# here - orbis-compat/scripts/ps4/make-pkg.sh is the same sequence the CMake consumers use
-# (PkgTool.Core sfo_new/sfo_setentry -> create-gp4 -> pkg_build), and it is deliberately
-# usable standalone.
-#
-# Nothing but the executable goes in. RGUI draws its own bitmap font and needs no assets,
-# there is no core to ship yet, and everything writable resolves under /data, which the
-# frontend creates on first boot. A package that shipped assets it could not use would
-# only make the first hardware run slower to copy.
-# make-pkg.sh moved to orbis-ports/orbis-porting-kit on 2026-09-18; the fallback is the overlay,
-# which carried it until then and is what a pin older than the move still provides.
-PS4_MAKE_PKG = $(if $(wildcard $(ORBIS_KIT_DIR)/scripts/ps4/make-pkg.sh),$(ORBIS_KIT_DIR)/scripts/ps4/make-pkg.sh,$(ORBIS_COMPAT_DIR)/scripts/ps4/make-pkg.sh)
-
+# orbsdk's make-pkg.sh; tools/deploy.sh puts the package on the console (orbsdk doc-12).
 pkg: eboot.bin
 	@$(if $(Q), $(shell echo echo PKG $(PS4_TITLE_ID)),)
-	$(Q)OO_PS4_TOOLCHAIN=$(TOOLCHAIN) $(PS4_MAKE_PKG) \
+	$(Q)$(ORBSDK_ROOT)/tools/make-pkg.sh \
 		--eboot eboot.bin --out-dir . \
 		--title-id $(PS4_TITLE_ID) --title "$(PS4_TITLE_NAME)" \
 		--version $(PS4_PKG_VERSION) --content-label $(PS4_CONTENT_LABEL) \
 		$(if $(wildcard $(PS4_ICON)),--icon $(PS4_ICON),) \
 		$(if $(wildcard $(PS4_CA_BUNDLE)),--extra $(PS4_CA_BUNDLE):cacert.pem,) \
-		--sdk $(TOOLCHAIN)
-
-# Upload to the console over GoldHEN's FTP. lftp rather than curl: it is what the packages
-# in /data/pkg were put there with, and it retries a stalled transfer instead of leaving a
-# truncated .pkg that the installer accepts and then fails on.
-#
-#   make -f Makefile.orbis send PS4=192.168.100.2
-#
-# Install afterwards ON THE CONSOLE: Settings -> Debug Settings -> Package Installer ->
-# /data/pkg/retroarch.pkg. Nothing here can do that half.
-PS4        ?= 192.168.100.2
-PS4_FTP_PORT ?= 2121
-PKG_REMOTE ?= /data/pkg
-# ⚠ FLAVOUR-SPECIFIC, or `send` from one variant overwrites the other's upload and the console's
-# Package Installer shows one file where two were meant. The .pkg on this side already differ by
-# content label; this is the remote name catching up.
-PKG_NAME   ?= $(if $(filter 1,$(HAVE_OPENGLES)),retroarch-gles.pkg,retroarch.pkg)
-PKG_FILE   := IV0000-$(PS4_TITLE_ID)_00-$(PS4_CONTENT_LABEL).pkg
-
-send: pkg
-	@echo "FTP $(PKG_FILE) -> $(PS4):$(PKG_REMOTE)/$(PKG_NAME)"
-	$(Q)lftp -c "set net:timeout 10; set ftp:passive-mode on; \
-		open -p $(PS4_FTP_PORT) $(PS4); mkdir -p $(PKG_REMOTE); \
-		put -O $(PKG_REMOTE) $(PKG_FILE) -o $(PKG_NAME)"
-	@echo "uploaded. Install via Debug Settings -> Package Installer on the console."
+		--sdk $(ORBSDK_SDK)
 
 clean:
 	$(Q)rm -f $(OBJ) $(TARGET).elf $(TARGET).oelf eboot.bin pkg.gp4 $(PS4_CONFIG_STAMP)
 	$(Q)rm -rf sce_sys
 
-.PHONY: all clean info pkg send
+.PHONY: all clean info pkg

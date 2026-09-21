@@ -409,7 +409,26 @@ static void dylib_orbis_run_init_array(dylib_t lib, const char *path)
 
    if (ran)
       RARCH_LOG("[PS4] ran %u global constructor(s) for %s\n", ran, path);
+}
 
+/* A core linked with orbsdk's crtlib (orbsdk-module.pc) exports __orbsdk_module_init. The loader
+ * already ran its constructors through DT_INIT, once per image, and the call is idempotent, so the
+ * table above is not used for it: walking .init_array here would run every constructor twice.
+ * See orbsdk doc-15. */
+static bool dylib_orbis_module_init(dylib_t lib, const char *path)
+{
+   typedef int32_t (*orbsdk_module_init_t)(void);
+   void *fn = NULL;
+   if (sceKernelDlsym((int32_t)(intptr_t)lib, "__orbsdk_module_init", &fn) != 0 || !fn)
+      return false;
+   ((orbsdk_module_init_t)fn)();
+   ps4_log("dylib: %s is an orbsdk module - its constructors are the loader's", path);
+   return true;
+}
+
+static void dylib_orbis_log_base(dylib_t lib, const char *path)
+{
+   int32_t mod = (int32_t)(intptr_t)lib;
    /* ⚠ WHERE THE MODULE LANDED, BECAUSE NOTHING ELSE SAYS IT ANY MORE. A crash used to be located
     * by taking the kernel's dump - it prints each module's text range - and subtracting. Since
     * orbis-compat's signal handlers were connected the process SURVIVES a SIGSEGV and idles, so
@@ -504,7 +523,9 @@ dylib_t dylib_load(const char *path)
    else
    {
       last_dyn_err[0] = '\0';
-      dylib_orbis_run_init_array(lib, path);
+      if (!dylib_orbis_module_init(lib, path))
+         dylib_orbis_run_init_array(lib, path);
+      dylib_orbis_log_base(lib, path);
    }
 #elif defined(IOS) || defined(OSX)
     dylib_t lib;
