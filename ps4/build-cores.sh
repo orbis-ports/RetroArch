@@ -95,8 +95,8 @@ set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
 
-# orbsdk: the pinned LLVM, the sysroot, the portlibs prefix and the SDK's create-fself, from its
-# scripts/env.sh. Cores link as modules with orbsdk-module.pc (orbsdk doc-15).
+# orbsdk: orbis-clang, the pinned LLVM, the sysroot, the portlibs prefix and the SDK's create-fself,
+# from its scripts/env.sh. Cores link as modules with orbis-clang -shared (orbsdk doc-15, doc-16).
 ORBSDK_ROOT="${ORBSDK_ROOT:-$(cd "$ROOT/.." && pwd)/orbsdk}"
 [[ -f "$ORBSDK_ROOT/scripts/env.sh" ]] || { echo "build-cores: no orbsdk at $ORBSDK_ROOT; set ORBSDK_ROOT" >&2; exit 1; }
 . "$ORBSDK_ROOT/scripts/env.sh"
@@ -105,8 +105,6 @@ ORBSDK_ROOT="${ORBSDK_ROOT:-$(cd "$ROOT/.." && pwd)/orbsdk}"
 ORBSDK_ABI="$(cat "$ORBSDK_SYSROOT/.orbsdk-abi")"
 # Bare clang, ld.lld, llvm-ar and llvm-nm below, and in the cores' own makefiles, are the pinned ones.
 export PATH="$ORBSDK_LLVM_BIN:$PATH"
-ORBSDK_PC() { PKG_CONFIG_LIBDIR="$ORBSDK_PORTLIBS/lib/pkgconfig:$ORBSDK_SYSROOT/usr/lib/pkgconfig" \
-              PKG_CONFIG_SYSROOT_DIR= pkg-config "$@"; }
 export ORBSDK_ROOT ORBSDK_SYSROOT ORBSDK_PORTLIBS
 
 # bin/linux/create-fself exists on a Mac too and cannot run there, so the host decides the order.
@@ -260,23 +258,14 @@ fi
 
 mkdir -p "$WORK" "$OUT"
 
-# The compile: orbsdk.pc's flags on the sysroot, which alone decides the headers (no host
-# /usr/include). The portlibs' include/ goes ahead of the sysroot's for Mesa's EGL, GLES and GL
-# headers: the sysroot's EGL and GLES2 are Piglet's. orbis_prefix.h is the overlay's C++ forced include.
-mapfile -t ORBIS_ARCH < <(ORBSDK_PC --cflags orbsdk | tr ' ' '\n' | sed '/^$/d')
-[[ ${#ORBIS_ARCH[@]} -gt 0 ]] || { echo "build-cores: pkg-config found no orbsdk.pc in the sysroot" >&2; exit 1; }
-ORBIS_ARCH=(--target=x86_64-unknown-freebsd11 "--sysroot=$ORBSDK_SYSROOT" "${ORBIS_ARCH[@]}")
+# The compile: orbis-clang, whose config file names the target and the sysroot, which alone decides
+# the headers (no host /usr/include). The portlibs' include/ goes ahead of the sysroot's for Mesa's
+# EGL, GLES and GL headers: the sysroot's EGL and GLES2 are Piglet's.
 MESA_INCLUDE="$ORBSDK_PORTLIBS/include"
 [[ -f "$MESA_INCLUDE/GLES3/gl3.h" && -f "$MESA_INCLUDE/GL/glcorearb.h" ]] || {
   echo "build-cores: no Mesa headers in $MESA_INCLUDE; run $ORBSDK_ROOT/tools/orbis-portlib.sh build orbis-mesa" >&2; exit 1; }
-C_INCLUDES=(-isystem "$MESA_INCLUDE")
-CXX_INCLUDES=(-isystem "$MESA_INCLUDE" -include orbis_prefix.h)
-CC_ORBIS="clang ${ORBIS_ARCH[*]} ${C_INCLUDES[*]}"
-CXX_ORBIS="clang++ ${ORBIS_ARCH[*]} ${CXX_INCLUDES[*]}"
-
-# The module link: orbsdk-module.pc (orbis.ld, crtlib.o, the corrections by name, liborbis, libc++ 22).
-mapfile -t MODULE_LIBS < <(ORBSDK_PC --libs orbsdk-module | tr ' ' '\n' | sed '/^$/d')
-[[ ${#MODULE_LIBS[@]} -gt 0 ]] || { echo "build-cores: pkg-config found no orbsdk-module.pc in the sysroot" >&2; exit 1; }
+CC_ORBIS="$ORBSDK_BIN/orbis-clang -isystem $MESA_INCLUDE"
+CXX_ORBIS="$ORBSDK_BIN/orbis-clang++ -isystem $MESA_INCLUDE"
 
 # The CMake toolchain for CMAKE cores: orbsdk's, so try_compile links a real orbsdk executable and
 # check_function_exists answers truthfully. The core's own module link is still expected to fail;
@@ -367,7 +356,7 @@ fi
 # An archive, so each core takes only what it references: the GL and EGL thunks into the
 # frontend's context (ps4/orbis_gl_forward.c) and the profiler. The libc++ and libc corrections
 # the ps4-support build carried here (cxa_guard, thread_atexit, cv_fix, abort_report) are orbsdk's
-# libc-fixes, linked by orbsdk-module.pc, or unnecessary on its libc++ 22.
+# libc-fixes, linked by orbis-clang -shared, or unnecessary on its libc++ 22.
 CORE_SUPPORT_LIB="$CACHE/liborbis-core-support.a"
 _support_stale=0
 [[ -f "$CORE_SUPPORT_LIB" ]] || _support_stale=1
@@ -1326,8 +1315,9 @@ for core in "${CORES[@]}"; do
   # undefined glXxx symbols and not one of the twenty-two its recompiler was missing, which reads
   # as "a GL core, otherwise complete" - the opposite of the truth. The note below quotes the first
   # symbol either way, but the log has to hold all of them for anyone to work from.
-  capped clang "${ORBIS_ARCH[@]}" "${objs[@]}" "$WEAK_STUBS" "${KEEP_SYMS[@]}" -Wl,--error-limit=0 \
-        -o "$WORK/$core.elf" "$COMMON_LIB" "$CORE_SUPPORT_LIB" "$ORBSDK_PORTLIBS/lib/libz.a" "${MODULE_LIBS[@]}" \
+  # -shared: orbis-clang's module link (orbis.ld, crtlib.o, the corrections by name, liborbis, libc++ 22).
+  capped "$ORBSDK_BIN/orbis-clang" -shared "${objs[@]}" "$WEAK_STUBS" "${KEEP_SYMS[@]}" -Wl,--error-limit=0 \
+        -o "$WORK/$core.elf" "$COMMON_LIB" "$CORE_SUPPORT_LIB" "$ORBSDK_PORTLIBS/lib/libz.a" \
         -lSceNet -lSceUserService >"$WORK/$core.link" 2>&1
   rc=$?
   if timed_out "$rc"; then

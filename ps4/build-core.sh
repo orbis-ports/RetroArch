@@ -45,16 +45,14 @@
 # eboot, which is what makes a core a good fit for a PRX; the core's *implementation* is a
 # different question, and this is its answer.
 #
-# Toolchain: orbsdk's (scripts/env.sh): the pinned clang on the sysroot, orbsdk-module.pc for the
-# module link. The same as ps4/build-cores.sh.
+# Toolchain: orbsdk's (scripts/env.sh): orbis-clang, and orbis-clang -shared for the module link.
+# The same as ps4/build-cores.sh.
 set -euo pipefail
 
 ORBSDK_ROOT="${ORBSDK_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/orbsdk}"
 [[ -f "$ORBSDK_ROOT/scripts/env.sh" ]] || { echo "build-core: no orbsdk at $ORBSDK_ROOT; set ORBSDK_ROOT" >&2; exit 1; }
 . "$ORBSDK_ROOT/scripts/env.sh"
 [[ -f "$ORBSDK_SYSROOT/.orbsdk-sysroot" ]] || { echo "build-core: no orbsdk sysroot; run $ORBSDK_ROOT/scripts/build-sysroot.sh" >&2; exit 1; }
-ORBSDK_PC() { PKG_CONFIG_LIBDIR="$ORBSDK_PORTLIBS/lib/pkgconfig:$ORBSDK_SYSROOT/usr/lib/pkgconfig" \
-              PKG_CONFIG_SYSROOT_DIR= pkg-config "$@"; }
 CORE_DIR=""
 OUT=""
 COMMON_DIR=""
@@ -83,11 +81,7 @@ CORE_DIR="$(cd "$CORE_DIR" && pwd)"
 INT="$(mktemp -d)"
 trap 'rm -rf "$INT"' EXIT
 
-read -r -a _pc_cflags <<<"$(ORBSDK_PC --cflags orbsdk)"
-CFLAGS=(
-  --target=x86_64-unknown-freebsd11 "--sysroot=$ORBSDK_SYSROOT" "${_pc_cflags[@]}" -O2
-  -isystem "$ORBSDK_PORTLIBS/include" -D__LIBRETRO__
-)
+CFLAGS=(-O2 -isystem "$ORBSDK_PORTLIBS/include" -D__LIBRETRO__)
 
 # The replacement's headers go FIRST, so the core's own code and the common code it links
 # against agree on one set of declarations rather than each seeing its own.
@@ -114,7 +108,7 @@ for src in "${SOURCES[@]}"; do
   else
     path="$CORE_DIR/$src"
   fi
-  "$ORBSDK_LLVM_BIN/clang" "${CFLAGS[@]}" -c -o "$obj" "$path"
+  "$ORBSDK_BIN/orbis-clang" "${CFLAGS[@]}" -c -o "$obj" "$path"
   OBJS+=("$obj")
 done
 
@@ -125,11 +119,9 @@ if [[ $PRX -eq 0 ]]; then
   "$ORBSDK_LLVM_BIN/llvm-ar" rcs "$OUT" "${OBJS[@]}"
   echo "static: $OUT ($(du -h "$OUT" | cut -f1))"
 else
-  # orbsdk-module.pc: orbis.ld, crtlib.o, the corrections by name, liborbis, libc++ 22 (orbsdk doc-15).
+  # orbis-clang -shared: orbis.ld, crtlib.o, the corrections by name, liborbis, libc++ 22 (orbsdk doc-15).
   # "cannot find entry symbol _start" is expected: a module has no entry point.
-  read -r -a _pc_libs <<<"$(ORBSDK_PC --libs orbsdk-module)"
-  "$ORBSDK_LLVM_BIN/clang" --target=x86_64-unknown-freebsd11 "--sysroot=$ORBSDK_SYSROOT" "${OBJS[@]}" \
-    -o "$INT/core.elf" "${_pc_libs[@]}" 2>&1 | grep -v "cannot find entry symbol _start" || true
+  "$ORBSDK_BIN/orbis-clang" -shared "${OBJS[@]}" -o "$INT/core.elf" 2>&1 | grep -v "cannot find entry symbol _start" || true
 
   [[ -f "$INT/core.elf" ]] || { echo "build-core: the module did not link" >&2; exit 1; }
 

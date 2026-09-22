@@ -2,10 +2,10 @@
 #
 #   make -f Makefile.orbis HAVE_VULKAN=1 HAVE_STATIC_DUMMY=0 HAVE_DYNAMIC=1 -j$(nproc) pkg
 #
-# orbsdk's tests/retroarch/build.sh is the usual driver. The compiler, the sysroot and the whole
-# link line come from orbsdk (ORBSDK_ROOT, default beside this checkout): orbsdk.pc from the
-# sysroot, Mesa's .pc files from the portlibs prefix, vkloader and ps4-app from orbsdk's runtime/.
-# See orbsdk doc-12 and doc-13.
+# orbsdk's tests/retroarch/build.sh is the usual driver. The compiler comes from orbsdk
+# (ORBSDK_ROOT, default beside this checkout): orbis-clang, whose config file carries the target and
+# the whole link line; Mesa's .pc files from the portlibs prefix; vkloader and ps4-app from orbsdk's
+# runtime/. See orbsdk doc-12, doc-13 and doc-16.
 
 TARGET             := retroarch_orbis
 
@@ -119,25 +119,24 @@ PS4_CA_BUNDLE      := ps4/cacert.pem
 ORBIS_NET_TRACE    ?= 0
 
 # ---------------------------------------------------------------------------
-# orbsdk: the pinned clang, the sysroot, the portlibs prefix and the SDK's tools, from its env.sh.
+# orbsdk: orbis-clang, whose config file carries the target's flags and link (orbsdk doc-16), the
+# sysroot, the portlibs prefix and the SDK's tools, from its env.sh.
 # ---------------------------------------------------------------------------
 ORBSDK_ROOT        ?= $(abspath $(CURDIR)/../orbsdk)
 ifeq ($(wildcard $(ORBSDK_ROOT)/scripts/env.sh),)
   $(error no orbsdk at '$(ORBSDK_ROOT)'. Set ORBSDK_ROOT.)
 endif
 ORBSDK_ENV := $(shell bash -c 'source "$(ORBSDK_ROOT)/scripts/env.sh" >/dev/null 2>&1 && \
-  printf "%s %s %s %s" "$$ORBSDK_SYSROOT" "$$ORBSDK_PORTLIBS" "$$ORBSDK_LLVM_BIN" "$$ORBSDK_SDK"')
+  printf "%s %s %s %s" "$$ORBSDK_SYSROOT" "$$ORBSDK_PORTLIBS" "$$ORBSDK_BIN" "$$ORBSDK_SDK"')
 ORBSDK_SYSROOT     ?= $(word 1,$(ORBSDK_ENV))
 ORBSDK_PORTLIBS    ?= $(word 2,$(ORBSDK_ENV))
-ORBSDK_LLVM_BIN    ?= $(word 3,$(ORBSDK_ENV))
+ORBSDK_BIN         ?= $(word 3,$(ORBSDK_ENV))
 ORBSDK_SDK         ?= $(word 4,$(ORBSDK_ENV))
 ifeq ($(wildcard $(ORBSDK_SYSROOT)/.orbsdk-sysroot),)
   $(error no orbsdk sysroot at '$(ORBSDK_SYSROOT)'. Run $(ORBSDK_ROOT)/scripts/build-sysroot.sh.)
 endif
 
-# The sysroot's .pc files, then the portlibs'; both are relocatable, so no sysroot is prepended.
-ORBSDK_PC = PKG_CONFIG_LIBDIR=$(ORBSDK_PORTLIBS)/lib/pkgconfig:$(ORBSDK_SYSROOT)/usr/lib/pkgconfig \
-            PKG_CONFIG_SYSROOT_DIR= pkg-config
+ORBSDK_PC := ORBSDK_PORTLIBS=$(ORBSDK_PORTLIBS) $(ORBSDK_BIN)/orbis-pkg-config
 
 UNAME_S := $(shell uname -s)
 ifeq ($(UNAME_S),Darwin)
@@ -149,10 +148,10 @@ CREATE_FSELF := $(firstword $(wildcard $(OO_BINDIR)/create-fself $(OO_BINDIR)/cr
 
 STAT_SIZE = $$(stat -c %s $(1) 2>/dev/null || stat -f %z $(1) 2>/dev/null || echo '?')
 
-CC  := $(ORBSDK_LLVM_BIN)/clang
-CXX := $(ORBSDK_LLVM_BIN)/clang++
-LD  := $(ORBSDK_LLVM_BIN)/clang
-AR  := $(ORBSDK_LLVM_BIN)/llvm-ar
+CC  := $(ORBSDK_BIN)/orbis-clang
+CXX := $(ORBSDK_BIN)/orbis-clang++
+LD  := $(ORBSDK_BIN)/orbis-clang
+AR  := $(ORBSDK_BIN)/orbis-ar
 
 # ---------------------------------------------------------------------------
 # Feature set.
@@ -391,14 +390,8 @@ Build the two packages separately.)
 endif
 
 # ---------------------------------------------------------------------------
-# Flags: cmake/orbsdk.cmake's, for a Makefile. The sysroot alone decides the headers and libraries:
-# no -isystem order, no host /usr/include. orbis_prefix.h is the overlay's forced include for C++.
+# Include paths. The target, the sysroot and orbis_prefix.h for C++ are orbis-clang's.
 # ---------------------------------------------------------------------------
-ORBSDK_TARGET := --target=x86_64-unknown-freebsd11 --sysroot=$(ORBSDK_SYSROOT)
-ARCHFLAGS     := $(ORBSDK_TARGET) $(shell $(ORBSDK_PC) --cflags orbsdk)
-C_INCLUDES    :=
-CXX_INCLUDES  := -include orbis_prefix.h
-
 INCDIRS += -I. -Ideps -Ilibretro-common/include -Ideps/rcheevos/include
 
 # Mesa from the portlibs prefix (orbsdk decision-17). Its headers go ahead of the sysroot's, which
@@ -488,8 +481,8 @@ endif
 # floor. Nothing noticed while the feature set was small enough that no enabled block added
 # one; turning on SPIRV-Cross did, and the symptom was `spirv_glsl.hpp file not found` for
 # a header sitting in a directory the compiler was never told about.
-CFLAGS   := $(ARCHFLAGS) $(C_INCLUDES)   $(INCDIRS) $(INCLUDE_DIRS) $(DEFINES) $(CFLAGS)
-CXXFLAGS := $(ARCHFLAGS) $(CXX_INCLUDES) $(INCDIRS) $(INCLUDE_DIRS) $(DEFINES)
+CFLAGS   := $(INCDIRS) $(INCLUDE_DIRS) $(DEFINES) $(CFLAGS)
+CXXFLAGS := $(INCDIRS) $(INCLUDE_DIRS) $(DEFINES)
 
 ifeq ($(DEBUG),1)
   CFLAGS   += -O0 -g -fno-inline
@@ -500,7 +493,7 @@ else
 endif
 
 # ---------------------------------------------------------------------------
-# Link. The flags and the runtime come from orbsdk.pc, below.
+# Link. The flags and the runtime are orbis-clang's; this names the program's libraries.
 # ---------------------------------------------------------------------------
 # -lSceNet started here for the log channel - ps4_app tees every line over a UDP datagram to
 # the dev host, and that is the only channel that says anything when the console is not next
@@ -520,23 +513,15 @@ PS4_LIBS := -lSceVideoOut -lScePad -lSceAudioOut -lSceUserService -lSceKeyboard 
 
 # Mesa's .pc files add -lSceGnmDriver and -lSceVideoOut for the driver.
 
-# orbsdk.pc is the whole link: its flags, orbis.ld, the overlay and orbsdk's replacements (whole
-# archive), the libc16 objects, liborbis, libc++, libc, libkernel and crt1.o. Mesa and the SDK's
-# stub libraries go ahead of it, so liborbis and libc resolve what they leave undefined.
-ORBSDK_LIBS := $(shell $(ORBSDK_PC) --libs orbsdk)
-ifeq ($(ORBSDK_LIBS),)
-  $(error pkg-config found no orbsdk.pc in $(ORBSDK_SYSROOT)/usr/lib/pkgconfig)
-endif
-
 # ORBSDK_LINK_EXTRA: e.g. -Wl,--why-extract=<file> for tools/check-wchar-link.sh.
-LDFLAGS := $(ORBSDK_TARGET) -Lcores -Lbuild $(ORBSDK_LINK_EXTRA)
+LDFLAGS := -Lcores -Lbuild $(ORBSDK_LINK_EXTRA)
 
 ifeq ($(WHOLE_ARCHIVE_LINK),1)
   WHOLE_START := -Wl,--whole-archive
   WHOLE_END   := -Wl,--no-whole-archive
 endif
 
-LIBS := $(CORE_LIB) $(MESA_LINK) $(PS4_LIBS) $(ORBSDK_LIBS)
+LIBS := $(CORE_LIB) $(MESA_LINK) $(PS4_LIBS)
 
 # ---------------------------------------------------------------------------
 # Rules.
