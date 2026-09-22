@@ -138,13 +138,8 @@ endif
 
 ORBSDK_PC := ORBSDK_PORTLIBS=$(ORBSDK_PORTLIBS) $(ORBSDK_BIN)/orbis-pkg-config
 
-UNAME_S := $(shell uname -s)
-ifeq ($(UNAME_S),Darwin)
-  OO_BINDIR := $(ORBSDK_SDK)/bin/macos
-else
-  OO_BINDIR := $(ORBSDK_SDK)/bin/linux
-endif
-CREATE_FSELF := $(firstword $(wildcard $(OO_BINDIR)/create-fself $(OO_BINDIR)/create-fself-macos))
+# create-fself on the sysroot's import stubs (orbsdk ORB-12).
+CREATE_FSELF := $(ORBSDK_BIN)/orbis-create-fself
 
 STAT_SIZE = $$(stat -c %s $(1) 2>/dev/null || stat -f %z $(1) 2>/dev/null || echo '?')
 
@@ -643,11 +638,10 @@ $(TARGET).elf: $(OBJ) $(MESA_DEPS) $(ORBSDK_SYSROOT)/.orbsdk-abi
 	@echo "== $@"
 	@echo "$$ORBIS_BUILD_SUMMARY"
 
-# create-fself reads OO_PS4_TOOLCHAIN from the environment even when called by absolute path.
 eboot.bin: $(TARGET).elf
 	@$(if $(Q), $(shell echo echo FSELF $@),)
-	$(Q)test -n "$(CREATE_FSELF)" || { echo "!! no create-fself or create-fself-macos in $(OO_BINDIR)" >&2; exit 1; }
-	$(Q)OO_PS4_TOOLCHAIN=$(ORBSDK_SDK) $(CREATE_FSELF) -in=$(TARGET).elf -out=$(TARGET).oelf \
+	$(Q)test -x "$(CREATE_FSELF)" || { echo "!! no $(CREATE_FSELF); run orbsdk's scripts/build-sysroot.sh" >&2; exit 1; }
+	$(Q)$(CREATE_FSELF) -in=$(TARGET).elf -out=$(TARGET).oelf \
 		--eboot $@ --paid 0x3800000000000011 >/dev/null
 
 # orbsdk's make-pkg.sh; tools/deploy.sh puts the package on the console (orbsdk doc-12).

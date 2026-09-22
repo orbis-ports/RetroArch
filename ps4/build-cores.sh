@@ -107,16 +107,9 @@ ORBSDK_ABI="$(cat "$ORBSDK_SYSROOT/.orbsdk-abi")"
 export PATH="$ORBSDK_LLVM_BIN:$PATH"
 export ORBSDK_ROOT ORBSDK_SYSROOT ORBSDK_PORTLIBS
 
-# bin/linux/create-fself exists on a Mac too and cannot run there, so the host decides the order.
-case "$(uname -s)" in
-  Darwin) _fself_order=("$ORBSDK_SDK/bin/macos/create-fself-macos" "$ORBSDK_SDK/bin/macos/create-fself"
-                        "$ORBSDK_SDK/bin/linux/create-fself") ;;
-  *)      _fself_order=("$ORBSDK_SDK/bin/linux/create-fself" "$ORBSDK_SDK/bin/macos/create-fself-macos"
-                        "$ORBSDK_SDK/bin/macos/create-fself") ;;
-esac
-CREATE_FSELF=""
-for _c in "${_fself_order[@]}"; do [[ -x "$_c" ]] && { CREATE_FSELF="$_c"; break; }; done
-[[ -n "$CREATE_FSELF" ]] || { echo "build-cores: no create-fself in $ORBSDK_SDK/bin/{linux,macos}" >&2; exit 1; }
+# create-fself on the sysroot's import stubs (orbsdk ORB-12).
+CREATE_FSELF="$ORBSDK_BIN/orbis-create-fself"
+[[ -x "$CREATE_FSELF" ]] || { echo "build-cores: no $CREATE_FSELF; run $ORBSDK_ROOT/scripts/build-sysroot.sh" >&2; exit 1; }
 export CREATE_FSELF
 
 WORK="${HOME}/.cache/ps4-cores"; OUT=""; RECIPE=""
@@ -1388,7 +1381,7 @@ for core in "${CORES[@]}"; do
       report "$core" FORK "${#objs[@]}o" "$commit" "built, NOT written - $core has a port of its own"
       continue ;;
   esac
-  ( cd "$WORK" && export OO_PS4_TOOLCHAIN="$ORBSDK_SDK" && capped "$CREATE_FSELF" \
+  ( cd "$WORK" && capped "$CREATE_FSELF" \
       -in="$core.elf" -out="$core.oelf" --lib="$name.prx" --paid 0x3800000000000011 ) >"$WORK/$core.fself" 2>&1
   rc=$?
   if timed_out "$rc"; then

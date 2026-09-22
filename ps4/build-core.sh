@@ -125,21 +125,8 @@ else
 
   [[ -f "$INT/core.elf" ]] || { echo "build-core: the module did not link" >&2; exit 1; }
 
-  # bin/linux/create-fself exists on a Mac too and cannot run there, so the host decides the order.
-  case "$(uname -s)" in
-    Darwin) _fself_order=("$ORBSDK_SDK/bin/macos/create-fself-macos" "$ORBSDK_SDK/bin/macos/create-fself"
-                          "$ORBSDK_SDK/bin/linux/create-fself") ;;
-    *)      _fself_order=("$ORBSDK_SDK/bin/linux/create-fself" "$ORBSDK_SDK/bin/macos/create-fself-macos"
-                          "$ORBSDK_SDK/bin/macos/create-fself") ;;
-  esac
-  _fself=""
-  for _c in "${_fself_order[@]}"; do
-    [[ -x "$_c" ]] && { _fself="$_c"; break; }
-  done
-  [[ -n "$_fself" ]] || { echo "build-core: no create-fself in $ORBSDK_SDK/bin/{linux,macos}" >&2; exit 1; }
-
   # create-fself writes --lib relative to the working directory, so it runs in one we own.
-  ( cd "$INT" && OO_PS4_TOOLCHAIN="$ORBSDK_SDK" "$_fself" \
+  ( cd "$INT" && "$ORBSDK_BIN/orbis-create-fself" \
       -in=core.elf -out=core.oelf \
       --lib="$(basename "$OUT")" --paid 0x3800000000000011 )
 
