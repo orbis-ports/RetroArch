@@ -17,9 +17,9 @@
  * lines from RetroArch had a duller cause: nothing was listening at all. Two different faults,
  * one symptom, and the symptom was read as one fault.
  *
- * The signal-number-only fallback in orbis_boot.cpp and the corrected SA_* values in
- * orbis-compat/include/signal.h are the other half; this file is what makes either reach a
- * RetroArch crash.
+ * The signal-number-only fallback in orbis_boot.cpp is the other half, and the SA_* values now
+ * come from the SDK's own <sys/signal.h> (SA_SIGINFO is 0x0040 there, the kernel's); this file is
+ * what makes either reach a RetroArch crash.
  *
  * ⚠ AND IT DOES NOT REPLACE ps4/orbis_abort_report.c, which catches a different class entirely:
  * abort_message() and __assert_fail() are CALLS a dying library makes on purpose, not signals.

@@ -271,9 +271,8 @@ Build the two packages separately.)
   # POSIX API. There is no libkernel.a. The socket calls arrive through the DYNAMIC stub
   # libkernel.so, which exports every one of them under its POSIX name, and `-lkernel` is
   # already on the link line below. Verified by linking a probe that takes the address of all
-  # twenty-two calls against this file's own LIBS: it links, with -lSceNet needed for exactly
-  # one symbol - sceNetGetDnsInfo, which musl's resolvconf.lo calls to read the console's DNS
-  # servers. The SDK's own libc is built on this layer; see net_compat.h for the full note.
+  # twenty-two calls against this file's own LIBS: it links. The SDK's own libc is built on this
+  # layer; see net_compat.h for the full note.
   #
   # ⚠ HAVE_SOCKET_LEGACY MUST BE 0, and this is the one thing that had to change. It was 1
   # here, inherited from the console Makefiles this file was modelled on, and it is inert
@@ -494,12 +493,10 @@ endif
 # the dev host, and that is the only channel that says anything when the console is not next
 # to a TV - and phase 5a gave it a second job it must not lose.
 #
-# ⚠ IT IS NOW LOAD-BEARING FOR THE C LIBRARY ITSELF, not just for our logging. musl's
-# resolver reads the console's DNS servers through sceNetGetDnsInfo (resolvconf.lo inside
-# libc.a), so dropping -lSceNet breaks the link of anything that calls getaddrinfo - that one
-# symbol is the ONLY thing the whole socket API needs from libSceNet; the calls themselves
-# come from -lkernel. network_init() adds sceNetInit() on top. Removing this because "the log
-# channel is off in release" would fail at link time, loudly, which is the good case.
+# ⚠ IT IS ALSO WHAT RESOLVES NAMES, not just what carries the log. The libc's own resolver is
+# unusable here (net_compat.c says why), so the ORBIS arm of getaddrinfo goes through
+# sceNetPoolCreate/sceNetResolverStartNtoa, and network_init() adds sceNetInit() on top.
+# Dropping -lSceNet because "the log channel is off in release" takes the resolver with it.
 # ⚠ -lSceKeyboard AND -lSceMouse ARE FOR A PROBE, and they cost nothing when it is off: the
 # probe is one translation unit gated on a file, and an unused import is a NID in the table.
 # ps4/orbis_kbd_probe.c says why the mouse is linked but barely called.
@@ -508,7 +505,7 @@ PS4_LIBS := -lSceVideoOut -lScePad -lSceAudioOut -lSceUserService -lSceKeyboard 
 
 # Mesa's .pc files add -lSceGnmDriver and -lSceVideoOut for the driver.
 
-# ORBSDK_LINK_EXTRA: e.g. -Wl,--why-extract=<file> for tools/check-wchar-link.sh.
+# ORBSDK_LINK_EXTRA: extra linker flags from the harness, e.g. -Wl,--why-extract=<file>.
 LDFLAGS := -Lcores -Lbuild $(ORBSDK_LINK_EXTRA)
 
 ifeq ($(WHOLE_ARCHIVE_LINK),1)

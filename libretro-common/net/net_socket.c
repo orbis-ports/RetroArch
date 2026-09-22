@@ -207,10 +207,10 @@ bool socket_set_block(int fd, bool block)
     * whatever errno is lying around - an fcntl refusal wearing a connect refusal's name.
     *
     * ⚠ AND THE DESCRIPTOR NAMESPACE IS SHARED, WHICH IS WHAT MAKES THIS ONE LINE ENOUGH.
-    * sceNetSetsockopt() applied to the fd musl's socket() returned answers 0, and the connect()
-    * after it returns EINPROGRESS rather than 0 - so the flag really took, on a descriptor
-    * neither API was documented to share. musl's socket() is a wrapper over __sys_socketex, the
-    * same syscall sceNetSocket() uses, and the measurement confirms it.
+    * sceNetSetsockopt() applied to the fd the libc's socket() returned answers 0, and the
+    * connect() after it returns EINPROGRESS rather than 0 - so the flag really took, on a
+    * descriptor neither API was documented to share. The libc's socket() is libkernel's, the
+    * same layer sceNetSocket() sits on, and the measurement confirms it.
     *
     * The SDK names no sceNet option constants at all - orbis/Net.h declares the function and
     * nothing else - so these two are the values this API family uses, verified by the probe in

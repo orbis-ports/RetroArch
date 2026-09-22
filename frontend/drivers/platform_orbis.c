@@ -274,7 +274,7 @@ static void frontend_orbis_deinit(void *data) { }
  * Clang registers a C++ static object's destructor with __cxa_atexit from a constructor in
  * .init_array, so static destructors - Mesa's, ACO's, all of them - run in the atexit list, and
  * that list was measured complete on 2026-08-28. `__attribute__((destructor))` functions do NOT:
- * they sit in .fini_array, which musl runs from __libc_exit_fini AFTER __funcs_on_exit. This
+ * they sit in .fini_array, which the runtime walks AFTER the atexit list has drained. This
  * marker is the only way to see whether that step is reached. */
 static void __attribute__((destructor)) frontend_orbis_fini_marker(void)
 {
@@ -404,11 +404,11 @@ static void frontend_orbis_apply_env_file(const char *path)
  * with SIGABRT in %rsi and a backtrace that stops at abort() - a crash with the explanation
  * thrown away.
  *
- * ⚠ AND IT HAS TO BE THE FILE DESCRIPTOR, NOT stderr. Every image here carries its own static
- * musl, so a core's `stderr` is a different FILE from the frontend's and setvbuf or freopen on
- * ours would not touch it - the same reason setenv() in the eboot is invisible to a .prx. File
- * DESCRIPTORS are the process's, so dup2 onto 2 catches the module's writes as well as ours.
- * musl leaves stderr unbuffered, which is what makes a message written moments before abort()
+ * ⚠ AND IT HAS TO BE THE FILE DESCRIPTOR, NOT stderr. Every image here links its own copy of
+ * the static libc, so a core's `stderr` is a different FILE from the frontend's and setvbuf or
+ * freopen on ours would not touch it - the same reason setenv() in the eboot is invisible to a
+ * .prx. File DESCRIPTORS are the process's, so dup2 onto 2 catches the module's writes as well
+ * as ours. stderr is unbuffered, which is what makes a message written moments before abort()
  * survive it.
  *
  * Truncated on every run: this answers "what did the thing that just died say", and a file that
@@ -486,7 +486,7 @@ static void frontend_orbis_init(void *data)
     *
     * ⚠ /data/orbis-env.txt IS THE NAME TO WRITE, AND THE OTHER TWO ARE KEPT ONLY FOR THE FILES
     * ALREADY ON CONSOLES - 2026-09-18. A knob set here has to reach a CORE, and setenv() in this
-    * image is invisible to one: the SDK's libc.a is a real static musl, every .prx links its own
+    * image is invisible to one: the SDK's libc is a static archive, every .prx links its own
     * `environ`, and measured 2026-08-23 ORBIS_NCPU=1 written into /data/retroarch-env.txt applied
     * to this eboot and never reached Lightrec, which still started 5 workers. A core reaches a knob
     * only by reading the file itself through orbis-compat's orbis_env_get, and that reader cannot

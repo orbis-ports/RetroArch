@@ -140,10 +140,7 @@ static void probe_scenet(void)
  *   [net_http] socket_connect_failed: host=192.168.100.1 port=8000 fd=19 errno=13
  *
  * while a plain blocking connect() to the same address, in this same probe, succeeds. So the
- * two steps have to be measured apart. FIONBIO is computed rather than included: this SDK's
- * bits/ioctl.h offers only LINUX_FIONBIO (0x5421), a Linux number on a FreeBSD target - the same
- * class of defect as its ETIMEDOUT. _IOW('f', 126, int) is what the kernel here expects. */
-#define ORBIS_FIONBIO _IOW('f', 126, int)
+ * two steps have to be measured apart. */
 
 static void probe_nonblock(void)
 {
@@ -177,7 +174,7 @@ static void probe_nonblock(void)
 
    errno = 0;
    ps4_log("[net probe] nonblock ioctl(FIONBIO)  = %d errno=%d (%s)",
-         ioctl(fd, ORBIS_FIONBIO, &one), errno, strerror(errno));
+         ioctl(fd, FIONBIO, &one), errno, strerror(errno));
 
    errno = 0;
    ps4_log("[net probe] nonblock connect()       = %d errno=%d (%s)  [EINPROGRESS is success]",
@@ -193,9 +190,9 @@ static void probe_nonblock(void)
  * So the socket works; only the switch to non-blocking is denied. Three candidates remain,
  * and each implies a different fix upstream of here:
  *
- *   sceNetSetsockopt(SO_NBIO) on the SAME fd - if this works, musl's socket() and sceNetSocket()
- *     really are one descriptor namespace (musl's is a wrapper over __sys_socketex, the same
- *     syscall), and socket_set_block() just needs an ORBIS arm. Cleanest outcome by far.
+ *   sceNetSetsockopt(SO_NBIO) on the SAME fd - if this works, the libc's socket() and
+ *     sceNetSocket() really are one descriptor namespace, and socket_set_block() just needs an
+ *     ORBIS arm. Cleanest outcome by far.
  *   setsockopt(SO_SNDTIMEO/SO_RCVTIMEO) - if THOSE work, a blocking connect with a send timeout
  *     gives the HTTP task the deadline it actually needs, without non-blocking at all.
  *   poll() on a blocking socket - net_http waits before every read, so if poll works the read
@@ -323,20 +320,17 @@ static void probe_dns(void)
    sceNetResolverDestroy(rid);
 }
 
-/* ⚠ WHY musl's RESOLVER CANNOT WORK HERE, AND IT IS THE SAME DEFECT AS THE OTHERS.
+/* ⚠ WHY THE LIBC'S RESOLVER CANNOT WORK HERE.
  *
- * getaddrinfo() answered -11 (EAI_SYSTEM) with errno EACCES while sceNetGetDnsInfo() reported a
- * perfectly good nameserver, so musl has something to read and fails before using it. musl's
- * __res_msend opens its query socket as SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK - and this SDK
- * defines those two flags as 02000000 and 04000, which are LINUX's values. The kernel here is
- * FreeBSD-derived, where they are 0x10000000/0x20000000 and where socket() did not accept them
- * at all until FreeBSD 10. Same family as bits/ioctl.h offering only LINUX_FIONBIO, and as the
- * libc++ that compares against Linux's ETIMEDOUT.
+ * Measured against the musl the SDK used to carry: getaddrinfo() answered -11 (EAI_SYSTEM) with
+ * errno EACCES while sceNetGetDnsInfo() reported a perfectly good nameserver, because
+ * __res_msend opened its query socket with musl's LINUX values for SOCK_CLOEXEC|SOCK_NONBLOCK,
+ * which this FreeBSD-derived kernel refuses.
  *
- * Two fixes are possible and this measures both: strip the flags inside a socket() override and
- * apply SO_NBIO afterwards, which repairs every caller including musl's resolver; or bypass musl
- * entirely with Sony's resolver, which needs a memory pool - sceNetResolverCreate(memid=0)
- * answered 0x80410109. */
+ * The libc is FreeBSD's now and the arm still stands for a different reason: nothing in libc.a
+ * reads the console's DNS configuration, so its resolver has no nameserver to ask. This probe
+ * measures the way round that RetroArch took - Sony's resolver, which needs a memory pool;
+ * sceNetResolverCreate(memid=0) answered 0x80410109. */
 static void probe_dns_fix(void)
 {
    static const char *host = "buildbot.libretro.com";

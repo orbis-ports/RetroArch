@@ -281,22 +281,16 @@ int getaddrinfo_retro(const char *node, const char *service,
 #endif
 
 #if defined(ORBIS)
-   /* ⚠ musl's RESOLVER CANNOT RUN ON THIS CONSOLE, AND IT FAILS BEFORE IT EVER ASKS ANYTHING.
+   /* ⚠ THE LIBC'S RESOLVER CANNOT RUN ON THIS CONSOLE, AND IT FAILS BEFORE IT EVER ASKS ANYTHING.
     *
-    * Measured on hardware. sceNetGetDnsInfo() reports a perfectly good nameserver, so there is
-    * nothing wrong with the network configuration - and getaddrinfo() still answers -11
-    * (EAI_SYSTEM) with errno EACCES. The reason is in how musl opens its query socket:
-    * __res_msend asks for SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK, and this SDK defines those two
-    * flags as 02000000 and 04000 - LINUX's values. The kernel here is FreeBSD-derived, where
-    * they are 0x10000000/0x20000000 and where socket() did not accept them at all until
-    * FreeBSD 10. The same family of defect as bits/ioctl.h offering only LINUX_FIONBIO, and as
-    * the shipped libc++ comparing against Linux's ETIMEDOUT.
+    * Measured on hardware against the musl the SDK used to carry: sceNetGetDnsInfo() reported a
+    * perfectly good nameserver and getaddrinfo() still answered -11 (EAI_SYSTEM) with errno
+    * EACCES, because __res_msend opened its query socket with musl's LINUX values for
+    * SOCK_CLOEXEC|SOCK_NONBLOCK, which this FreeBSD-derived kernel refuses.
     *
-    * ⚠ AND OVERRIDING socket() WOULD NOT BE ENOUGH. Probed: socket() with those flags returns a
-    * valid descriptor (16) AND leaves errno at 13. musl tries the flagged form, is refused,
-    * retries plain, then attempts fcntl(F_SETFL, O_NONBLOCK) - which this platform also refuses
-    * - and hands back the descriptor anyway. So its resolver proceeds on a BLOCKING socket it
-    * believes is non-blocking. Repairing the flags would leave that mismatch untouched.
+    * ⚠ THE LIBC IS FreeBSD's NOW AND THIS ARM STILL STANDS, for a different reason: nothing in
+    * libc.a reads the console's DNS configuration - there is no reference to sceNetGetDnsInfo in
+    * it any more - so __res_ninit has no nameserver to ask. Not retested on hardware.
     *
     * Sony's resolver has no such problem: sceNetPoolCreate() then sceNetResolverStartNtoa()
     * answered 188.114.96.11 for buildbot.libretro.com in 73 ms, first try. ⚠ The pool is what

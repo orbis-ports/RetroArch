@@ -187,13 +187,13 @@
  *     of them, so -lkernel resolves the lot. (An inventory that looks only in the SDK's
  *     STATIC archives - libc.a and friends - concludes the opposite and is wrong: there is
  *     no libkernel.a, the socket calls arrive through the dynamic stub.)
- *   - musl's own getaddrinfo in libc.a calls socket(), connect() and close() internally, and
- *     its resolver reads the console's DNS servers through sceNetGetDnsInfo (resolvconf.lo).
+ *   - the libc's own getaddrinfo in libc.a calls socket(), connect() and close() internally.
  *     The SDK's libc is already built on this layer; there is one descriptor namespace, not
  *     two, and replacing socket() with sceNetSocket() would be what creates the second one.
- *   - errno is shared: musl's __errno_location is a tail jump to libkernel's __error, and
- *     bits/errno.h is FreeBSD's table, which is what those syscalls set. So isagain() and
- *     isinprogress() above read the right values with no translation.
+ *     Its resolver still cannot run here - see the ORBIS arm of getaddrinfo in net_compat.c.
+ *   - errno is shared: the libc's errno is libkernel's __error, undefined in libc.a and
+ *     resolved by -lkernel, and the numbers are FreeBSD's, which is what those syscalls set.
+ *     So isagain() and isinprogress() above read the right values with no translation.
  *
  * What this platform DOES need is the network stack brought up before the first call, which
  * is sceNetInit() - see the ORBIS arm of network_init() in net_compat.c. That is the only
