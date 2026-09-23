@@ -125,10 +125,15 @@ else
 
   [[ -f "$INT/core.elf" ]] || { echo "build-core: the module did not link" >&2; exit 1; }
 
-  # create-fself writes --lib relative to the working directory, so it runs in one we own.
-  ( cd "$INT" && "$ORBSDK_BIN/orbis-create-fself" \
-      -in=core.elf -out=core.oelf \
-      --lib="$(basename "$OUT")" --paid 0x3800000000000011 )
+  # orbis-elf, orbsdk's own post-link tool (orbsdk ORB-26), replacing create-fself.
+  #
+  # ⚠ AND IT IS NOT INTERCHANGEABLE WITH create-fself ANY MORE. Since orbsdk ORB-62 a module is
+  # linked -shared rather than -pie, which is what stops lld resolving its thread-local accesses to
+  # local-exec and overwriting the frontend's TLS block - the defect that meant no core ran. A
+  # -shared image has no PT_INTERP and carries DTPMOD64/DTPOFF64 relocations against a TLS symbol
+  # whose value is 0; create-fself rejects the first and drops the symbol the second needs.
+  ( cd "$INT" && "$ORBSDK_BIN/orbis-elf" build core.elf --oelf core.oelf \
+      --prx "$(basename "$OUT")" --paid 0x3800000000000011 )
 
   cp "$INT/$(basename "$OUT")" "$OUT"
   echo "prx: $OUT ($(du -h "$OUT" | cut -f1))"

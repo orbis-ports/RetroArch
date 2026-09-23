@@ -138,8 +138,10 @@ endif
 
 ORBSDK_PC := ORBSDK_PORTLIBS=$(ORBSDK_PORTLIBS) $(ORBSDK_BIN)/orbis-pkg-config
 
-# create-fself on the sysroot's import stubs (orbsdk ORB-12).
-CREATE_FSELF := $(ORBSDK_BIN)/orbis-create-fself
+# orbsdk's own post-link tool on the sysroot's NID database (orbsdk ORB-26, ORB-12), replacing
+# create-fself. The eboot is an executable and orbis-elf reproduces create-fself byte for byte on one;
+# the cores are where the two diverge (see ps4/build-core.sh).
+ORBIS_ELF := $(ORBSDK_BIN)/orbis-elf
 
 STAT_SIZE = $$(stat -c %s $(1) 2>/dev/null || stat -f %z $(1) 2>/dev/null || echo '?')
 
@@ -637,8 +639,8 @@ $(TARGET).elf: $(OBJ) $(MESA_DEPS) $(ORBSDK_SYSROOT)/.orbsdk-abi
 
 eboot.bin: $(TARGET).elf
 	@$(if $(Q), $(shell echo echo FSELF $@),)
-	$(Q)test -x "$(CREATE_FSELF)" || { echo "!! no $(CREATE_FSELF); run orbsdk's scripts/build-sysroot.sh" >&2; exit 1; }
-	$(Q)$(CREATE_FSELF) -in=$(TARGET).elf -out=$(TARGET).oelf \
+	$(Q)test -x "$(ORBIS_ELF)" || { echo "!! no $(ORBIS_ELF); run orbsdk's scripts/build-sysroot.sh" >&2; exit 1; }
+	$(Q)$(ORBIS_ELF) build $(TARGET).elf --oelf $(TARGET).oelf \
 		--eboot $@ --paid 0x3800000000000011 >/dev/null
 
 # orbsdk's make-pkg.sh; tools/deploy.sh puts the package on the console (orbsdk doc-12).

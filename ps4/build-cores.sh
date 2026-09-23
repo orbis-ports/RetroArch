@@ -95,7 +95,7 @@ set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
 
-# orbsdk: orbis-clang, the pinned LLVM, the sysroot, the portlibs prefix and the SDK's create-fself,
+# orbsdk: orbis-clang, the pinned LLVM, the sysroot, the portlibs prefix and orbis-elf,
 # from its scripts/env.sh. Cores link as modules with orbis-clang -shared (orbsdk doc-15, doc-16).
 ORBSDK_ROOT="${ORBSDK_ROOT:-$(cd "$ROOT/.." && pwd)/orbsdk}"
 [[ -f "$ORBSDK_ROOT/scripts/env.sh" ]] || { echo "build-cores: no orbsdk at $ORBSDK_ROOT; set ORBSDK_ROOT" >&2; exit 1; }
@@ -107,10 +107,14 @@ ORBSDK_ABI="$(cat "$ORBSDK_SYSROOT/.orbsdk-abi")"
 export PATH="$ORBSDK_LLVM_BIN:$PATH"
 export ORBSDK_ROOT ORBSDK_SYSROOT ORBSDK_PORTLIBS
 
-# create-fself on the sysroot's import stubs (orbsdk ORB-12).
-CREATE_FSELF="$ORBSDK_BIN/orbis-create-fself"
-[[ -x "$CREATE_FSELF" ]] || { echo "build-cores: no $CREATE_FSELF; run $ORBSDK_ROOT/scripts/build-sysroot.sh" >&2; exit 1; }
-export CREATE_FSELF
+# orbsdk's own post-link tool on the sysroot's NID database (orbsdk ORB-26, ORB-12), replacing
+# create-fself. ⚠ NOT INTERCHANGEABLE WITH IT ANY MORE: since orbsdk ORB-62 a core is linked -shared
+# rather than -pie, so that its thread-locals are placed by the loader instead of overwriting the
+# frontend's TLS block, and such an image has no PT_INTERP and carries DTPMOD64/DTPOFF64 relocations
+# against a TLS symbol whose value is 0. create-fself rejects the first and drops the second.
+ORBIS_ELF="$ORBSDK_BIN/orbis-elf"
+[[ -x "$ORBIS_ELF" ]] || { echo "build-cores: no $ORBIS_ELF; run $ORBSDK_ROOT/scripts/build-sysroot.sh" >&2; exit 1; }
+export ORBIS_ELF
 
 WORK="${HOME}/.cache/ps4-cores"; OUT=""; RECIPE=""
 # Two patch trees, in this order: orbsdk's registry (ports/patches/libretro, orbsdk doc-14), then
@@ -339,7 +343,7 @@ if [[ ! -f "$COMMON_LIB" ]]; then
 fi
 
 # A plain object, not an archive member: an undefined weak symbol does not extract one, and
-# create-fself refuses a module with one it cannot resolve. See ps4/orbis_weak_stubs.c.
+# the post-link tool refuses a module with one it cannot resolve. See ps4/orbis_weak_stubs.c.
 WEAK_STUBS="$CACHE/orbis_weak_stubs.o"
 if [[ ! -f "$WEAK_STUBS" || "$HERE/orbis_weak_stubs.c" -nt "$WEAK_STUBS" ]]; then
   $CC_ORBIS -O2 -c -o "$WEAK_STUBS" "$HERE/orbis_weak_stubs.c" \
@@ -1381,25 +1385,31 @@ for core in "${CORES[@]}"; do
       report "$core" FORK "${#objs[@]}o" "$commit" "built, NOT written - $core has a port of its own"
       continue ;;
   esac
-  ( cd "$WORK" && capped "$CREATE_FSELF" \
-      -in="$core.elf" -out="$core.oelf" --lib="$name.prx" --paid 0x3800000000000011 ) >"$WORK/$core.fself" 2>&1
+  ( cd "$WORK" && capped "$ORBIS_ELF" build "$core.elf" --oelf "$core.oelf" \
+      --prx "$name.prx" --paid 0x3800000000000011 ) >"$WORK/$core.fself" 2>&1
   rc=$?
   if timed_out "$rc"; then
-    report "$core" TIMEOUT "${#objs[@]}o" "$commit" "create-fself ran past ${CORE_TIMEOUT}s"
+    report "$core" TIMEOUT "${#objs[@]}o" "$commit" "orbis-elf ran past ${CORE_TIMEOUT}s"
     continue
   fi
-  # ⚠ create-fself EXITS 0 WHEN IT REFUSES, so the file is the test, not the status. And it
-  # refuses over a single unresolvable symbol, which its own message names - repeating that name
-  # here is the difference between "it refused" and a verdict somebody can act on.
+  # ⚠ THE FILE IS THE TEST, NOT THE STATUS. create-fself exited 0 when it refused, which is why this
+  # was written this way; orbis-elf exits 1, and the file check is kept because it is the stronger
+  # assertion of the two. Either way a refusal is usually one unresolvable symbol, which the tool's
+  # own message names - repeating that name here is the difference between "it refused" and a verdict
+  # somebody can act on.
   if [[ ! -f "$WORK/$name.prx" ]]; then
+    # Two wordings, because the tool changed (orbsdk ORB-26). create-fself said "missing library for
+    # symbol (X)" and refused over one; orbis-elf names every one it could not place and then asks for
+    # --allow-unresolved. Both are the same fact about the core, so both are read.
     why="$(sed -n 's/.*missing library for symbol (\([^)]*\)).*/\1/p' "$WORK/$core.fself" 2>/dev/null | head -1)"
-    # ⚠ BEFORE GUESSING, READ WHAT THE TOOL SAID. If create-fself could not run at all - a Linux
-    # binary on a Mac, a missing file, a killed process - the capture holds that message and the
+    [[ -n "$why" ]] || why="$(sed -n 's/.*keep their plain name: //p' "$WORK/$core.fself" 2>/dev/null | head -1)"
+    # ⚠ BEFORE GUESSING, READ WHAT THE TOOL SAID. If the tool could not run at all - a missing file,
+    # a killed process, and historically a Linux binary on a Mac - the capture holds that message and the
     # weak-symbol heuristic below would dress it up as a fact about the core. Measured: an
     # "Exec format error" was reported as "undefined weak: sceKernelInternalMemoryGetAvailableSize".
     if [[ -z "$why" ]]; then
       why="$(grep -m1 -iE 'exec format error|no such file|permission denied|cannot execute' "$WORK/$core.fself" 2>/dev/null)"
-      [[ -n "$why" ]] && why="create-fself did not run: ${why##*: }"
+      [[ -n "$why" ]] && why="orbis-elf did not run: ${why##*: }"
     fi
     if [[ -z "$why" ]]; then
       why="$(llvm-nm -u "$WORK/$core.elf" 2>/dev/null | awk '$1=="w"{print $2; exit}')"
