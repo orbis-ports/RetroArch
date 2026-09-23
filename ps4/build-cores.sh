@@ -384,6 +384,41 @@ if [[ $_support_stale -eq 1 ]]; then
   llvm-ar rcs "$CORE_SUPPORT_LIB" "${_sup[@]}"
 fi
 
+# ⚠ EVERY SYMBOL THE LOADER COULD EVER PLACE, AND WHY THIS LIST HAS TO EXIST AT ALL.
+#
+# Until orbsdk ORB-62 a core was linked -pie, and a -pie link REFUSES an undefined symbol. That
+# refusal was the whole of this harness's "the module is complete" check: if the link succeeded,
+# every name the core used had been found. Since ORB-62 a core is a -shared module, so that its
+# thread-locals are placed by the loader instead of overwriting the frontend's TLS block - and a
+# shared object is ALLOWED to carry undefined symbols. The refusal is gone, and with it the
+# meaning of OK.
+#
+# Measured on the sweep of 2026-09-23: flycast built to a 25 MiB module with 48 of its own naomi
+# and network symbols unresolved, because fifteen of its translation units had failed to compile
+# and nothing downstream objected. mupen64plus_next was one symbol short - the one file that would
+# not compile. Twelve more cores that had failed honestly under -pie were now reported OK with
+# between 1 and 1004 holes in them. Every one of those would load and die.
+#
+# What the loader CAN place is what some module exports: the stub libraries in the sysroot
+# (libkernel.so, the Sce*.so) are exactly the modules orbis-elf resolves an import against. A core
+# also gets the GL entry points from ps4/orbis_gl_forward.c, but those are linked in statically
+# above, so they are DEFINED by the time this check runs and never appear as undefined. The
+# frontend's eboot exports nothing - Makefile.orbis passes orbis-elf no --export - so there is no
+# third source.
+#
+# Cached on the sysroot's ABI, because $CACHE already is: 509 libraries and ~31k names, which is a
+# few seconds once and nothing thereafter.
+PLACEABLE="$CACHE/orbis-placeable.syms"
+if [[ ! -s "$PLACEABLE" ]]; then
+  for _so in "$ORBSDK_SYSROOT"/usr/lib/*.so; do
+    llvm-nm --defined-only --extern-only "$_so" 2>/dev/null | awk '{print $NF}'
+  done | LC_ALL=C sort -u > "$PLACEABLE.new"
+  [[ -s "$PLACEABLE.new" ]] \
+    || { echo "build-cores: no exported symbols under $ORBSDK_SYSROOT/usr/lib; the sysroot has no stub libraries" >&2; exit 1; }
+  mv "$PLACEABLE.new" "$PLACEABLE"
+  echo "== placeable symbols: $(wc -l < "$PLACEABLE") from $(ls -1 "$ORBSDK_SYSROOT"/usr/lib/*.so | wc -l) stub libraries"
+fi
+
 # ⚠ SOME CORES NEED FLAGS THE RECIPE DOES NOT CARRY, and one needs its build type overruled.
 #
 # The recipe's build type is about the machine libretro-super was written for, not about this one.
@@ -1414,6 +1449,24 @@ for core in "${CORES[@]}"; do
     continue
   fi
 
+  # ⚠ WHAT THE -pie LINK USED TO REFUSE, CHECKED BY HAND. See the block beside $PLACEABLE above
+  # for why this is now the harness's job. A STRONG undefined symbol that no stub library exports
+  # is a hole: at load time there is nothing to bind it to, and the module dies on the first call
+  # through it - a long way from whatever made it undefined. Weak undefined symbols are excluded,
+  # because a weak reference resolving to zero is the shape orbis_weak_stubs.c exists to allow.
+  # The list goes to the log beside the link, because one name is a fix and twelve hundred is a
+  # translation unit that never compiled.
+  undef="$(printf '%s\n' "$syms" | awk 'NF==2 && $1=="U"{print $2}' | LC_ALL=C sort -u \
+             | LC_ALL=C comm -23 - "$PLACEABLE")"
+  if [[ -n "$undef" ]]; then
+    n_undef=$(printf '%s\n' "$undef" | wc -l | tr -d ' ')
+    { echo "== $n_undef undefined symbol(s) no stub library exports:"; printf '%s\n' "$undef"; } \
+      >> "$WORK/$core.link"
+    report "$core" UNDEF "${#objs[@]}o" "$commit" \
+           "$n_undef unplaceable: $(printf '%s' "$undef" | head -1 | cut -c1-34)"
+    continue
+  fi
+
   # ⚠ NEVER OVERWRITE A HAND-PORTED CORE. The harness clones UPSTREAM, so its
   # mednafen_psx_hw_libretro.prx is plain upstream Beetle - no orbis platform arm, no
   # ps4/orbis_lightrec_mem.c, no ORBIS dynarec default - and it lands on the same filename as the
@@ -1477,7 +1530,7 @@ done
 # Every exit above this line is systemic: orbsdk missing, no libretro-common objects to
 # build the frontend archive from, the weak stubs or the support archive refusing to compile, a
 # malformed argument. Those mean the next core would fail for the same reason as this one. A
-# per-core COMPILE / LINK / CLONE / PATCH / FSELF / NO-ABI / TIMEOUT verdict does not: it is DATA,
+# per-core COMPILE / LINK / UNDEF / CLONE / PATCH / FSELF / NO-ABI / CTORS / TIMEOUT verdict does not: it is DATA,
 # it is already in the manifest and in the table above, and the shard should upload what it built.
 #
 # The one per-core outcome that IS systemic is all of them at once. If nothing in the list
