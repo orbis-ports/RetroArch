@@ -156,9 +156,22 @@ done
 case "$CORE_TIMEOUT" in
   ''|*[!0-9]*) echo "build-cores: --core-timeout wants whole seconds, got '$CORE_TIMEOUT'" >&2; exit 2 ;;
 esac
-if [[ "$CORE_TIMEOUT" -ne 0 ]] && ! command -v timeout >/dev/null; then
-  echo "build-cores: coreutils timeout is missing; the per-core cap is OFF" >&2
-  CORE_TIMEOUT=0
+# ⚠ THE CAP MUST NOT BE OFF ON THE MACHINE THE SWEEP IS ACTUALLY RUN FROM. This used to print
+# "coreutils timeout is missing; the per-core cap is OFF" and set CORE_TIMEOUT=0 - which is every
+# interactive run on macOS, where there is no timeout(1) and no gtimeout unless somebody brewed
+# coreutils. A 182-core sweep with no cap is one hung `make` away from the failure the block above
+# capped() was written about, and on a laptop nobody reaps the orphans afterwards either. So:
+# gtimeout is taken if it is there, and failing that capped() builds the cap out of perl and a
+# watchdog. See the block above capped() for what that has to reproduce.
+TIMEOUT_BIN=""
+if [[ "$CORE_TIMEOUT" -ne 0 ]]; then
+  for _t in timeout gtimeout; do
+    command -v "$_t" >/dev/null && { TIMEOUT_BIN="$_t"; break; }
+  done
+  if [[ -z "$TIMEOUT_BIN" ]] && ! command -v perl >/dev/null; then
+    echo "build-cores: no timeout(1) and no perl; the per-core cap is OFF" >&2
+    CORE_TIMEOUT=0
+  fi
 fi
 case "$GL_FLAVOUR" in
   es|desktop) ;;
@@ -873,21 +886,50 @@ core_object_excludes() { # core -> find(1) path globs whose objects must not be 
 # on_signal() below kills its group. Backgrounding it and waiting is not decoration either: bash
 # defers a trap until the current FOREGROUND command returns, so a script sitting in a 25-minute
 # `make` would not run its handler until that make was done.
+#
+# ⚠ WITHOUT timeout(1) THE THREE PROPERTIES ABOVE HAVE TO BE REBUILT, NOT DROPPED. They are: a new
+# process group so the whole of `make -j` dies with it, TERM then KILL after a grace, and the
+# distinct verdict 124 so timed_out() can tell an expiry from the core's own failure. perl is in
+# macOS's base system and `setpgrp(0,0); exec` gives the first one exactly as GNU timeout does -
+# the exec'd command IS the group leader, so its pgid equals the pid this function writes down and
+# kill_capped()'s guard below still holds. The watchdog supplies the second, and a marker file the
+# third, because a process killed by TERM reports 143 and by KILL 137, neither of which means
+# "expired" on its own - a core that segfaults its own compiler would be read as a timeout.
 CORE_DEADLINE=0
 CAPPED_PID_FILE=""
+CAPPED_EXPIRY_FILE=""
 capped() { # capped <cmd>... - run it inside what is left of this core's budget
   if [[ "$CORE_TIMEOUT" -eq 0 ]]; then "$@"; return; fi
   local left=$(( CORE_DEADLINE - SECONDS ))
   [[ "$left" -gt 0 ]] || return 124
-  timeout -k "$CORE_TIMEOUT_KILL" -s TERM "$left" "$@" &
-  local tpid=$! rc
-  printf '%s\n' "$tpid" > "$CAPPED_PID_FILE"
-  wait "$tpid"; rc=$?
+  local tpid rc wpid
+  if [[ -n "$TIMEOUT_BIN" ]]; then
+    "$TIMEOUT_BIN" -k "$CORE_TIMEOUT_KILL" -s TERM "$left" "$@" &
+    tpid=$!
+    printf '%s\n' "$tpid" > "$CAPPED_PID_FILE"
+    wait "$tpid"; rc=$?
+  else
+    : > "$CAPPED_EXPIRY_FILE"
+    perl -e 'no warnings; setpgrp(0,0); exec {$ARGV[0]} @ARGV; exit 127' "$@" &
+    tpid=$!
+    printf '%s\n' "$tpid" > "$CAPPED_PID_FILE"
+    ( sleep "$left"
+      kill -0 "$tpid" 2>/dev/null || exit 0
+      echo expired > "$CAPPED_EXPIRY_FILE"
+      kill -TERM "-$tpid" 2>/dev/null
+      sleep "$CORE_TIMEOUT_KILL"
+      kill -KILL "-$tpid" 2>/dev/null ) >/dev/null 2>&1 &
+    wpid=$!
+    wait "$tpid"; rc=$?
+    kill -TERM "$wpid" 2>/dev/null; wait "$wpid" 2>/dev/null
+    if [[ -s "$CAPPED_EXPIRY_FILE" ]]; then rc=124; fi
+  fi
   : > "$CAPPED_PID_FILE"
   return "$rc"
 }
 # ⚠ THE GUARD IS pgid == pid, AND IT IS NOT PARANOIA - THIS IS `kill` ON A NEGATIVE NUMBER. GNU
-# timeout makes itself the LEADER of the group it creates, so its pgid equals its pid; a pid that
+# timeout makes itself the LEADER of the group it creates, and so does the perl wrapper above, so
+# either way the recorded pid's pgid equals that pid; a pid that
 # has been recycled into something else almost never satisfies that, and the file is emptied the
 # moment each capped command returns.
 # shellcheck disable=SC2329  # run from the traps below, which shellcheck cannot follow
@@ -909,6 +951,8 @@ MANIFEST="$OUT/cores.manifest"
 : > "$MANIFEST.new"
 CAPPED_PID_FILE="$WORK/.capped.pid"
 : > "$CAPPED_PID_FILE"
+CAPPED_EXPIRY_FILE="$WORK/.capped.expired"
+: > "$CAPPED_EXPIRY_FILE"
 
 # ⚠ MERGE ON THE WAY OUT, NOT AT THE END OF THE LOOP. A sweep of 162 cores takes hours and the
 # first one was stopped partway through: 64 cores built, every one of them missing from the
