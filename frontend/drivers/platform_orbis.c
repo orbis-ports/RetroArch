@@ -306,46 +306,9 @@ static void frontend_orbis_shutdown(bool unused)
            "the exit markers below are the record of how far that gets", (unsigned)rc);
 }
 
-/* ⚠ THE DRIVER'S KNOBS, AND TWO OF THEM ARE NOT OPTIONAL.
- *
- * This workshop's RADV port reads its configuration from the environment, and the titles
- * that came before it set that environment by reading a file at startup and setenv()ing
- * every line - see ~/src-ps4/OpenGothic/ps4/tempest-env.example.txt, which is the normative
- * description of the format and of what each knob does.
- *
- * RetroArch did not read it, and ran the driver in a configuration no title runs in. That
- * file says, in as many words:
- *
- *     ⚠ TWO OF THESE ARE NOT OPTIONS. ORBIS_3D_LINEAR=1 and ORBIS_NO_TESS=1 are the
- *     configuration this port runs on, and BOTH are off in the driver unless this file
- *     turns them on. [...] the title then loads and crashes on entering 3D - measured
- *     2026-08-19, twice, same binary, only this file different.
- *
- * ⚠ THAT QUOTE HAS SINCE GONE STALE, AND THE CONSOLE SAID SO BEFORE ANYONE NOTICED. The
- * driver flipped both defaults - ac_surface.c and radv_physical_device.c now read the knobs
- * to turn the behaviour OFF (`ORBIS_3D_LINEAR=0`, `ORBIS_NO_TESS=0`), not on. And there is
- * no /data/tempest-env.txt on the console at all: checked 2026-08-28, the file is absent,
- * this frontend applies two lines from its own and runs correctly. So the reader below is
- * not load-bearing the way this comment used to claim. It stays because the file is still
- * the way any knob is turned on, and because a title that reads a file that is not there
- * costs one failed open.
- *
- * The symptom here was not a crash but a picture: Beetle PSX HW's Vulkan renderer drew the
- * static scene correctly and shredded every animated model, with one quad showing stripes
- * of garbage where a texture belonged - which is what an image read with the wrong tiling
- * looks like. The same content through the core's software renderer was correct, so the
- * geometry reaching the GPU was fine and the GPU's reading of it was not.
- *
- * ⚠ SET BEFORE ANYTHING TOUCHES VULKAN. The driver reads these with getenv() when it first
- * needs them, and by the time a swapchain exists it is too late. First statement of the
- * frontend's life, right after the log channel.
- *
- * The file is the driver's rather than any title's, so the shared name is read as well as
- * ours: a knob discovered while debugging one title belongs to whoever runs the driver
- * next. Since 2026-09-18 that shared name is /data/orbis-env.txt - the one path every image
- * on this console can agree on, and the only one a loadable module can find without knowing
- * which product loaded it. /data/tempest-env.txt and /data/retroarch-env.txt are still read,
- * for the packages already flashed, and are deprecated. */
+/* Mesa and the cores take settings from the environment, and a program on this console starts with an empty
+ * one. Each line NAME=value of the file becomes a variable. This runs before anything uses Vulkan, because
+ * the driver reads its settings once. */
 static void frontend_orbis_apply_env_file(const char *path)
 {
    char  line[512];
@@ -481,27 +444,9 @@ static void frontend_orbis_init(void *data)
     * to be before anything creates a util_queue, which means before Vulkan comes up. */
    atexit(frontend_orbis_exit_marker_last);
 
-   /* The driver's configuration, before anything can ask the driver for anything. The
-    * shared file first, so a per-title one can override it.
-    *
-    * ⚠ /data/orbis-env.txt IS THE NAME TO WRITE, AND THE OTHER TWO ARE KEPT ONLY FOR THE FILES
-    * ALREADY ON CONSOLES - 2026-09-18. A knob set here has to reach a CORE, and setenv() in this
-    * image is invisible to one: the SDK's libc is a static archive, every .prx links its own
-    * `environ`, and measured 2026-08-23 ORBIS_NCPU=1 written into /data/retroarch-env.txt applied
-    * to this eboot and never reached Lightrec, which still started 5 workers. A core reaches a knob
-    * only by reading the file itself through orbis-compat's orbis_env_get, and that reader cannot
-    * keep a list of every product's file name - a title it has never heard of would read three
-    * paths belonging to other programs and find nothing. So the generic name is the channel, and
-    * this frontend reads it FIRST, in the same order orbis_env.cpp loads them, because a module and
-    * its loader disagreeing about what the operator asked for is a whole wasted console run.
-    *
-    * The two below stay until a released package of each product writes the generic file: an
-    * operator who flashed an older .pkg has a knob sitting in /data under the old name, and
-    * dropping the read turns it into a silent no-op, which is the failure mode this port keeps
-    * paying for. */
+   /* Settings for the driver and the cores, before either asks. A core has its own environment and reads
+    * the same file itself with orbis_env_get. */
    frontend_orbis_apply_env_file("/data/orbis-env.txt");
-   frontend_orbis_apply_env_file("/data/tempest-env.txt");   /* deprecated 2026-09-18 */
-   frontend_orbis_apply_env_file("/data/retroarch-env.txt"); /* deprecated 2026-09-18 */
    /* Mesa's shader disk cache is off without a directory to put it in, and on this console it is what
     * makes zink's pipeline compiles a first-run cost only. Database mode because the default layout's
     * index is a shared file mapping; mesa-ps4 keeps that in memory, the database enforces its own size
@@ -512,10 +457,6 @@ static void frontend_orbis_init(void *data)
       setenv("MESA_SHADER_CACHE_DIR", USER_PATH "shader-cache", 0);
    }
    setenv("MESA_DISK_CACHE_DATABASE", "1", 0);
-   /* ⚠ /data/orbis-env.txt (AND THE OLD /data/tempest-env.txt) IS SHARED WITH EVERY OTHER TITLE ON
-    * THIS CONSOLE, and a diagnostic left in it becomes this title's cost - a watermark left in on
-    * 2026-09-01 froze this menu for 1.5 s every 768 frames. Check both before blaming anything
-    * here. */
 
    /* Take the flexible-memory reading before the frontend has allocated anything much.
     * There is no way to ask this kernel for the flexible ceiling, so the first reading

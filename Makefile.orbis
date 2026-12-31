@@ -589,7 +589,12 @@ ps4/orbsdk_vkloader.o: $(ORBSDK_VKLOADER_DIR)/vkloader.c
 	@$(if $(Q), $(shell echo echo CC $<),)
 	$(Q)$(CC) $(CFLAGS) -c $(OBJOUT)$@ $<
 
-ps4/orbsdk_vkthunks.o: $(ORBSDK_VKLOADER_DIR)/vkthunks.c
+# One function for each Vulkan command in the driver's header.
+ORBSDK_VK_HEADER := $(ORBSDK_PORTLIBS)/include/vulkan/vulkan_core.h
+ps4/orbsdk_vkthunks.c: $(ORBSDK_VKLOADER_DIR)/gen.py $(ORBSDK_VK_HEADER)
+	$(Q)python3 $< --header $(ORBSDK_VK_HEADER) --out $@
+
+ps4/orbsdk_vkthunks.o: ps4/orbsdk_vkthunks.c
 	@$(if $(Q), $(shell echo echo CC $<),)
 	$(Q)$(CC) $(CFLAGS) -c $(OBJOUT)$@ $<
 
@@ -655,7 +660,7 @@ pkg: eboot.bin
 		--sdk $(ORBSDK_SDK)
 
 clean:
-	$(Q)rm -f $(OBJ) $(TARGET).elf $(TARGET).oelf eboot.bin pkg.gp4 $(PS4_CONFIG_STAMP)
+	$(Q)rm -f $(OBJ) $(TARGET).elf $(TARGET).oelf eboot.bin pkg.gp4 $(PS4_CONFIG_STAMP) ps4/orbsdk_vkthunks.c
 	$(Q)rm -rf sce_sys
 
 .PHONY: all clean info pkg
