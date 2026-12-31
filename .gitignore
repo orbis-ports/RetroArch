@@ -316,3 +316,4 @@ cores/*.a
 RTRA*.pkg
 RTRO00001.pkg
 # RTRG*.pkg - the desktop-GL package had a title of its own for one day; it does not now.
+.wrangler/
