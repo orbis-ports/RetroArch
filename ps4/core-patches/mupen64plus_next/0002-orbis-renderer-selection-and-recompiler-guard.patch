@@ -84,12 +84,12 @@ index 7665666..c9d9d5d 100644
 +#if defined(__ORBIS__) && defined(DYNAREC)
 +       /* ⚠ ASK BEFORE THE RECOMPILER DOES, NOT AFTER. new_dynarec_init promotes this same
 +        * buffer, but it runs when a ROM is loaded - long after the CPU core has been chosen
-+        * and committed to. If the kernel will not make g_dev.r4300.extra_memory executable
++        * and committed to. If the kernel will not make extra_memory_buffer executable
 +        * the choice has to change here, while it still can: the alternative is a recompiler
 +        * writing correct code into pages it cannot jump to, which does not fail, it crashes.
 +        * The call is idempotent and caches its answer, so the later one costs nothing. */
 +       if (r4300_emumode == EMUMODE_DYNAREC &&
-+           !orbis_jit_protect(g_dev.r4300.extra_memory, 33554432))
++           !orbis_jit_protect(g_dev.r4300.extra_memory_buffer, sizeof(g_dev.r4300.extra_memory_buffer)))
 +       {
 +          r4300_emumode = EMUMODE_INTERPRETER;
 +          if (log_cb)
