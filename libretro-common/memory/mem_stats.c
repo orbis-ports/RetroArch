@@ -90,7 +90,7 @@ extern char *_newlib_heap_base, *_newlib_heap_end, *_newlib_heap_cur;
 #elif defined(MEM_STATS_SWITCH)
 #include <malloc.h>
 #elif defined(MEM_STATS_ORBIS)
-#include <orbis/libkernel.h>
+#include <orbabi/libkernel.h>
 #include "../../ps4/ps4_mem.h"
 #elif defined(MEM_STATS_PS3)
 #ifdef __PSL1GHT__

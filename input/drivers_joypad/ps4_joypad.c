@@ -28,8 +28,7 @@
 #include <string.h>
 #include <boolean.h>
 
-#include <orbis/Pad.h>
-#include <orbis/UserService.h>
+#include "../../ps4/orbis_sce.h"
 
 #include "../input_driver.h"
 
@@ -100,7 +99,7 @@ static void *ps4_joypad_init(void *data)
       /* ⚠ AND IT MUST BE THE REAL ID. scePadOpen refuses the 0xFF "main user" constant on
        * hardware with 0x809b0001 while the emulator accepts it - which is exactly the kind
        * of difference that costs a day. */
-      handle = scePadOpen(user_id, ORBIS_PAD_PORT_TYPE_STANDARD, 0, NULL);
+      handle = scePadOpen(user_id, ORBIS_PAD_PORT_TYPE_STANDARD, 0);
 
       /* Already open is not a failure: something else in this process got there first, and
        * the handle for that user is still the handle we want. */
@@ -202,7 +201,7 @@ static void ps4_joypad_poll(void)
 
    for (i = 0; i < num_players; i++)
    {
-      OrbisPadData data;
+      ScePadData data;
       uint32_t     b;
 
       /* ⚠ NEVER STOP READING A SLOT, WHICH IS WHAT THIS USED TO DO. The loop began by skipping
@@ -268,13 +267,13 @@ static void ps4_joypad_poll(void)
       pad_state[i] |= (b & ORBIS_PAD_BUTTON_L3)        ? (UINT64_C(1) << RETRO_DEVICE_ID_JOYPAD_L3)     : 0;
 
       analog_state[i][RETRO_DEVICE_INDEX_ANALOG_LEFT ][RETRO_DEVICE_ID_ANALOG_X] =
-         convert_u8_to_s16(data.leftStick.x);
+         convert_u8_to_s16(data.left_stick_x);
       analog_state[i][RETRO_DEVICE_INDEX_ANALOG_LEFT ][RETRO_DEVICE_ID_ANALOG_Y] =
-         convert_u8_to_s16(data.leftStick.y);
+         convert_u8_to_s16(data.left_stick_y);
       analog_state[i][RETRO_DEVICE_INDEX_ANALOG_RIGHT][RETRO_DEVICE_ID_ANALOG_X] =
-         convert_u8_to_s16(data.rightStick.x);
+         convert_u8_to_s16(data.right_stick_x);
       analog_state[i][RETRO_DEVICE_INDEX_ANALOG_RIGHT][RETRO_DEVICE_ID_ANALOG_Y] =
-         convert_u8_to_s16(data.rightStick.y);
+         convert_u8_to_s16(data.right_stick_y);
    }
 }
 
@@ -309,7 +308,7 @@ static bool ps4_joypad_rumble(unsigned pad,
          return false;
    }
 
-   return scePadSetVibration(ds_joypad_states[pad].handle, &params[pad]) == 0;
+   return scePadSetVibration(ds_joypad_states[pad].handle, &params[pad].lgMotor) == 0;
 }
 
 static void ps4_joypad_destroy(void)

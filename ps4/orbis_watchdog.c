@@ -35,7 +35,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include <orbis/libkernel.h>
+#include <orbabi/libkernel.h>
 
 #include <retro_timers.h>
 #include <rthreads/rthreads.h>

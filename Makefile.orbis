@@ -127,11 +127,10 @@ ifeq ($(wildcard $(ORBSDK_ROOT)/scripts/env.sh),)
   $(error no orbsdk at '$(ORBSDK_ROOT)'. Set ORBSDK_ROOT.)
 endif
 ORBSDK_ENV := $(shell bash -c 'source "$(ORBSDK_ROOT)/scripts/env.sh" >/dev/null 2>&1 && \
-  printf "%s %s %s %s" "$$ORBSDK_SYSROOT" "$$ORBSDK_PORTLIBS" "$$ORBSDK_BIN" "$$ORBSDK_SDK"')
+  printf "%s %s %s" "$$ORBSDK_SYSROOT" "$$ORBSDK_PORTLIBS" "$$ORBSDK_BIN"')
 ORBSDK_SYSROOT     ?= $(word 1,$(ORBSDK_ENV))
 ORBSDK_PORTLIBS    ?= $(word 2,$(ORBSDK_ENV))
 ORBSDK_BIN         ?= $(word 3,$(ORBSDK_ENV))
-ORBSDK_SDK         ?= $(word 4,$(ORBSDK_ENV))
 ifeq ($(wildcard $(ORBSDK_SYSROOT)/.orbsdk-sysroot),)
   $(error no orbsdk sysroot at '$(ORBSDK_SYSROOT)'. Run $(ORBSDK_ROOT)/scripts/build-sysroot.sh.)
 endif
@@ -656,8 +655,7 @@ pkg: eboot.bin
 		--title-id $(PS4_TITLE_ID) --title "$(PS4_TITLE_NAME)" \
 		--version $(PS4_PKG_VERSION) --content-label $(PS4_CONTENT_LABEL) \
 		$(if $(wildcard $(PS4_ICON)),--icon $(PS4_ICON),) \
-		$(if $(wildcard $(PS4_CA_BUNDLE)),--extra $(PS4_CA_BUNDLE):cacert.pem,) \
-		--sdk $(ORBSDK_SDK)
+		$(if $(wildcard $(PS4_CA_BUNDLE)),--extra $(PS4_CA_BUNDLE):cacert.pem,)
 
 clean:
 	$(Q)rm -f $(OBJ) $(TARGET).elf $(TARGET).oelf eboot.bin pkg.gp4 $(PS4_CONFIG_STAMP) ps4/orbsdk_vkthunks.c

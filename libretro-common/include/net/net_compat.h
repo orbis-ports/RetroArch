@@ -205,7 +205,7 @@
  * this SDK without signatures; neither is needed.
  */
 #if defined(ORBIS)
-#include <orbis/Net.h>
+#include <orbabi/libSceNet.h>
 #endif
 
 #if defined(__PSL1GHT__)

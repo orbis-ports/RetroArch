@@ -34,7 +34,7 @@
 
 #ifdef ORBIS
 /* For sceNetSetsockopt in socket_set_block(); see the note there. */
-#include <orbis/Net.h>
+#include <orbabi/libSceNet.h>
 #endif
 
 int socket_init(void **address, uint16_t port, const char *server,

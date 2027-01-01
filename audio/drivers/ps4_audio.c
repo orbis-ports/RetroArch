@@ -51,8 +51,7 @@
 #include <queues/fifo_queue.h>
 #include <rthreads/rthreads.h>
 
-#include <orbis/AudioOut.h>
-#include <orbis/UserService.h>
+#include "../../ps4/orbis_sce.h"
 
 #include "../audio_driver.h"
 #include "../../verbosity.h"

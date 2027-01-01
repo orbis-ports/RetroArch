@@ -57,21 +57,9 @@
 #include <string.h>
 #include <sys/stat.h>
 
-#include <orbis/libkernel.h>
-#include <orbis/Sysmodule.h>
-#include <orbis/UserService.h>
+#include "orbis_sce.h"
 
 #include "ps4_log.h"
-
-/* ⚠ DECLARED HERE RATHER THAN TAKEN FROM <orbis/Mouse.h>, and the two cannot both be included.
- * That header says `void sceMouseOpen();` - an empty parameter list, which in C is "unspecified",
- * not "none" - so calling it with arguments compiles but tells the compiler nothing. These give
- * the calls a real prototype so the arguments are placed deliberately. If a future SDK reverses
- * these for real, the build breaks on a conflicting declaration, which is the correct failure. */
-int32_t sceMouseInit(void);
-int32_t sceMouseOpen(int32_t user_id, int32_t type, int32_t index, void *param);
-int32_t sceMouseClose(int32_t handle);
-int32_t sceMouseRead(int32_t handle, void *data, int32_t num);
 
 /* Far larger than any plausible event struct, so a call that writes more than expected still lands
  * inside the buffer. Only the first MOUSE_PROBE_SHOW bytes are ever printed. */

@@ -10,7 +10,7 @@
  *
  *     sceKeyboardInit(void)
  *     sceKeyboardOpen(userID, type, index, param)
- *     sceKeyboardReadState(handle, OrbisKeyboardData*)
+ *     sceKeyboardReadState(handle, SceKeyboardData*)
  *
  * So the code to write is small. What is unknown is whether it is ALLOWED, and this port has been
  * caught six times by a call that links and is refused at run time - fcntl(F_SETFL), ioctl(FIONBIO),
@@ -70,11 +70,7 @@
 #include <string.h>
 #include <sys/stat.h>
 
-#include <orbis/libkernel.h>
-#include <orbis/Keyboard.h>
-#include <orbis/Mouse.h>
-#include <orbis/Sysmodule.h>
-#include <orbis/UserService.h>
+#include "orbis_sce.h"
 
 #include "ps4_log.h"
 
@@ -82,7 +78,7 @@
 #define KBD_PROBE_SECONDS   20
 #define KBD_PROBE_INTERVAL  16000  /* microseconds between reads, about a frame */
 
-static void kbd_report_state(const OrbisKeyboardData *d)
+static void kbd_report_state(const SceKeyboardData *d)
 {
    char line[256];
    int  n = 0;
@@ -90,10 +86,10 @@ static void kbd_report_state(const OrbisKeyboardData *d)
 
    n += snprintf(line + n, sizeof(line) - n,
          "keys %d locks 0x%02x mods 0x%02x:",
-         (int)d->nkeys, (unsigned)d->locks, (unsigned)d->mods);
+         (int)d->key_count, (unsigned)d->lights, (unsigned)d->modifiers);
 
-   for (i = 0; i < (int)d->nkeys && i < 32 && n < (int)sizeof(line) - 8; i++)
-      n += snprintf(line + n, sizeof(line) - n, " 0x%02x", (unsigned)d->keycodes[i]);
+   for (i = 0; i < (int)d->key_count && i < 16 && n < (int)sizeof(line) - 8; i++)
+      n += snprintf(line + n, sizeof(line) - n, " 0x%02x", (unsigned)d->key_codes[i]);
 
    ps4_rarch_err("INFO", "[PS4] kbd: %s\n", line);
 }
@@ -102,8 +98,8 @@ void orbis_kbd_probe(void)
 {
    struct stat                     st;
    OrbisUserServiceLoginUserIdList user_id_list;
-   OrbisKeyboardData               data;
-   OrbisKeyboardData               last;
+   SceKeyboardData               data;
+   SceKeyboardData               last;
    int32_t                         rc;
    int32_t                         handle   = -1;
    OrbisUserServiceUserId          user_id  = ORBIS_USER_SERVICE_USER_ID_INVALID;
@@ -139,7 +135,7 @@ void orbis_kbd_probe(void)
    if (!loaded)
    {
       ps4_rarch_err("INFO", "[PS4] kbd: calling sceSysmoduleLoadModuleInternal(0x80000008)\n");
-      rc = (int32_t)sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_KEYBOARD);
+      rc = (int32_t)sceSysmoduleLoadModuleInternal(0x80000008);
       ps4_rarch_err("INFO", "[PS4] kbd: sceSysmoduleLoadModuleInternal(KEYBOARD) -> 0x%08x\n",
             (unsigned)rc);
       loaded = (rc == 0);
@@ -177,7 +173,7 @@ void orbis_kbd_probe(void)
    /* 2. Is this process permitted to open one. Still no hardware needed - an unplugged keyboard
     *    and a refused one are different answers, and this is where the privilege gate would show. */
    ps4_rarch_err("INFO", "[PS4] kbd: calling sceKeyboardOpen\n");
-   handle = sceKeyboardOpen(user_id, 0, 0, NULL);
+   handle = sceKeyboardOpen(user_id, 0, 0);
    ps4_rarch_err("INFO", "[PS4] kbd: sceKeyboardOpen(user %d, type 0, index 0) -> 0x%08x\n",
          (int)user_id, (unsigned)handle);
 
@@ -220,10 +216,10 @@ void orbis_kbd_probe(void)
          if (reads == 1)
             ps4_rarch_err("INFO", "[PS4] kbd: sceKeyboardReadState -> 0x%08x\n", (unsigned)rc);
       }
-      else if (   data.nkeys != last.nkeys
-               || data.mods  != last.mods
-               || data.locks != last.locks
-               || memcmp(data.keycodes, last.keycodes, sizeof(data.keycodes)) != 0)
+      else if (   data.key_count != last.key_count
+               || data.modifiers  != last.modifiers
+               || data.lights != last.lights
+               || memcmp(data.key_codes, last.key_codes, sizeof(data.key_codes)) != 0)
       {
          kbd_report_state(&data);
          last = data;

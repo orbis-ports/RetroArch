@@ -29,7 +29,7 @@
 #include <file/file_path.h>
 
 #if defined(ORBIS)
-#include <orbis/libkernel.h>
+#include <orbabi/libkernel.h>
 #include "../../verbosity.h"
 #endif
 
@@ -211,7 +211,7 @@ static unsigned dylib_orbis_n_done;
  * below says so in the log rather than deciding in silence. */
 static bool dylib_orbis_image_resident(const void *at)
 {
-   OrbisKernelModule list[128];
+   int32_t list[128];
    size_t            avail = 0;
    size_t            i;
    unsigned          s;
@@ -231,16 +231,23 @@ static bool dylib_orbis_image_resident(const void *at)
 
    for (i = 0; i < avail; i++)
    {
-      OrbisKernelModuleInfo info;
+      SceKernelModuleInfo info;
       memset(&info, 0, sizeof(info));
       info.size = sizeof(info);
       if (sceKernelGetModuleInfo(list[i], &info) != 0)
          continue;
-      for (s = 0; s < info.segmentCount && s < 4; s++)
       {
-         const uint8_t *base = (const uint8_t*)info.segmentInfo[s].address;
-         if (base && addr >= base && addr < base + info.segmentInfo[s].size)
-            return true;
+         const struct { uint64_t address, size; } segment[] = {
+            { info.segment0_address, info.segment0_size },
+            { info.segment1_address, info.segment1_size },
+            { info.segment2_address, info.segment2_size }
+         };
+         for (s = 0; s < info.segment_count && s < 3; s++)
+         {
+            const uint8_t *base = (const uint8_t*)(uintptr_t)segment[s].address;
+            if (base && addr >= base && addr < base + segment[s].size)
+               return true;
+         }
       }
    }
    return false;
@@ -641,7 +648,7 @@ void dylib_close(dylib_t lib)
     * std::vector). The record is kept or dropped according to what the kernel says is still
     * mapped once the unload has been asked for. */
    void  *init_array  = dylib_orbis_recorded_init_array(lib);
-   rc = sceKernelStopUnloadModule((OrbisKernelModule)(intptr_t)lib, 0, NULL, 0, NULL, &res);
+   rc = sceKernelStopUnloadModule((int32_t)(intptr_t)lib, 0, NULL, 0, NULL, &res);
 
    if (init_array)
    {

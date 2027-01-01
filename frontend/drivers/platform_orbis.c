@@ -37,10 +37,7 @@
 #include <errno.h>
 #include <pthread.h>
 
-#include <orbis/libkernel.h>
-#include <orbis/UserService.h>
-#include <orbis/SystemService.h>
-#include <orbis/Sysmodule.h>
+#include "../../ps4/orbis_sce.h"
 
 /* The console's log channel and its termination policy - orbis-compat/optional. */
 #include <ps4_app.h>

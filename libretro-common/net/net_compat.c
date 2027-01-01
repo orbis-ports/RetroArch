@@ -344,8 +344,8 @@ int getaddrinfo_retro(const char *node, const char *service,
          goto orbis_failure;
 
       {
-         OrbisNetInAddr resolved;
-         OrbisNetId     rid;
+         struct in_addr resolved;
+         int32_t        rid;
          int32_t        pool = sceNetPoolCreate("retroarch-dns", 4 * 1024, 0);
 
          if (pool < 0)

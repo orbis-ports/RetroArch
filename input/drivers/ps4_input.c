@@ -31,9 +31,7 @@
 #include <libretro.h>
 #include <retro_miscellaneous.h>
 
-#include <orbis/Keyboard.h>
-#include <orbis/Sysmodule.h>
-#include <orbis/UserService.h>
+#include "../../ps4/orbis_sce.h"
 
 #include "../input_driver.h"
 #include "../input_keymaps.h"
@@ -66,9 +64,7 @@
  * every frame where nothing is down - which lands on whatever RETROK_ the table maps 0 to. */
 #define PS4_KBD_NONE 0x00
 
-/* ⚠ THE MOUSE ABI IS NOT IN THIS SDK. <orbis/Mouse.h> declares five entry points as
- * `void sceMouseOpen();` - an empty parameter list, which in C means "unspecified", not "none" -
- * and no data type at all. So both the prototypes and the struct below were established on
+/* ⚠ THE SDK DECLARES THE MOUSE CALLS BUT NOT THE DATA THEY WRITE. The struct below was established on
  * hardware by ps4/orbis_mouse_probe.c, which dumps the raw bytes the call writes and watches which
  * offsets move. Measured 2026-08-28, 1773 reads over 30 seconds:
  *
@@ -83,10 +79,7 @@
  * ⚠ THE MIDDLE BUTTON WAS NEVER PRESSED IN THAT SAMPLE, so bit 2 is HID convention rather than
  * measurement. It is mapped, and this comment is the record that it is the one bit here nobody
  * has seen. Everything else in this block is evidence.
- *
- * ⚠ AND THE OPEN SIGNATURE IS THE FAMILY'S, CONFIRMED RATHER THAN ASSUMED: scePadOpen and
- * sceKeyboardOpen both take (userId, type, index, param), and sceMouseOpen(user, 0, 0, NULL)
- * returned handle 0x008b0700 on the first attempt. */
+ */
 typedef struct
 {
    uint64_t timestamp;
@@ -98,10 +91,6 @@ typedef struct
    int32_t  tilt;
 } ps4_mouse_data_t;
 
-int32_t sceMouseInit(void);
-int32_t sceMouseOpen(int32_t user_id, int32_t type, int32_t index, void *param);
-int32_t sceMouseClose(int32_t handle);
-int32_t sceMouseRead(int32_t handle, void *data, int32_t num);
 
 #define PS4_MOUSE_BTN_LEFT    0x01
 #define PS4_MOUSE_BTN_RIGHT   0x02
@@ -221,7 +210,7 @@ static void ps4_kbd_open(ps4_input_t *ps4)
          break;
       }
 
-   rc = sceKeyboardOpen(user_id, 0, 0, NULL);
+   rc = sceKeyboardOpen(user_id, 0, 0);
    if (rc < 0)
    {
       RARCH_WARN("[PS4] keyboard: sceKeyboardOpen -> 0x%08x; no keyboard.\n", (unsigned)rc);
@@ -236,7 +225,7 @@ static void ps4_kbd_open(ps4_input_t *ps4)
 
 static void ps4_kbd_poll(ps4_input_t *ps4)
 {
-   OrbisKeyboardData data;
+   SceKeyboardData data;
    bool              now[256];
    uint16_t          mod;
    unsigned          i;
@@ -248,12 +237,12 @@ static void ps4_kbd_poll(ps4_input_t *ps4)
    if (sceKeyboardReadState(ps4->kbd_handle, &data) != 0)
       return;
 
-   mod = ps4_kbd_mods(data.mods, data.locks);
+   mod = ps4_kbd_mods(data.modifiers, data.lights);
    memset(now, 0, sizeof(now));
 
-   for (i = 0; i < (unsigned)data.nkeys && i < 32; i++)
+   for (i = 0; i < (unsigned)data.key_count && i < 16; i++)
    {
-      const uint16_t k = data.keycodes[i];
+      const uint16_t k = data.key_codes[i];
       /* ⚠ The empty state is one entry of zero - see PS4_KBD_NONE above. */
       if (k != PS4_KBD_NONE && k < 256)
          now[k] = true;

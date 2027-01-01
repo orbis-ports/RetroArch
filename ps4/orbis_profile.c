@@ -23,7 +23,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include <orbis/libkernel.h>
+#include <orbabi/libkernel.h>
 
 #include "orbis_report.h"
 

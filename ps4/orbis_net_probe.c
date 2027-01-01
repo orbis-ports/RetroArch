@@ -36,7 +36,7 @@
 #include <netdb.h>
 #include <stdio.h>
 
-#include <orbis/Net.h>
+#include "orbis_sce.h"
 
 /* ⚠ ps4_log, NOT RARCH_LOG. This probe runs from frontend_orbis_get_env(), which happens
  * before RetroArch's own logger exists - the first attempt printed nothing at all for that
@@ -93,14 +93,14 @@ static void probe_posix(void)
 static void probe_scenet(void)
 {
    struct probe_sin sa;
-   OrbisNetId s;
+   int32_t s;
    int32_t rc;
 
    sceNetInit();
 
    /* sceNetSocket takes a name the system uses for accounting; POSIX socket() has no such
     * argument, so a wrapper would have to invent one. The log channel passes "<tag>-log". */
-   s = sceNetSocket("retroarch-probe", ORBIS_NET_AF_INET, ORBIS_NET_SOCK_STREAM, 0);
+   s = sceNetSocket("retroarch-probe", AF_INET, SOCK_STREAM, 0);
    if (s < 0)
    {
       ps4_log("[net probe] sceNet sceNetSocket() failed: 0x%08X", (unsigned)s);
@@ -109,16 +109,16 @@ static void probe_scenet(void)
 
    memset(&sa, 0, sizeof(sa));
    sa.sin_len    = sizeof(sa);
-   sa.sin_family = ORBIS_NET_AF_INET;
+   sa.sin_family = AF_INET;
    sa.sin_port   = sceNetHtons(ORBIS_NET_PROBE_PORT);
-   if (sceNetInetPton(ORBIS_NET_AF_INET, ORBIS_NET_PROBE_HOST, &sa.sin_addr) != 1)
+   if (sceNetInetPton(AF_INET, ORBIS_NET_PROBE_HOST, &sa.sin_addr) != 1)
    {
       ps4_log("[net probe] sceNet sceNetInetPton failed");
       sceNetSocketClose(s);
       return;
    }
 
-   rc = sceNetConnect(s, (const OrbisNetSockaddr*)&sa, sizeof(sa));
+   rc = sceNetConnect(s, (const struct sockaddr*)&sa, sizeof(sa));
    if (rc < 0)
       ps4_log("[net probe] sceNet id=%d sceNetConnect(%s:%d) failed: 0x%08X",
             (int)s, ORBIS_NET_PROBE_HOST, ORBIS_NET_PROBE_PORT, (unsigned)rc);
@@ -269,9 +269,9 @@ static void probe_dns(void)
 {
    static const char *host = "buildbot.libretro.com";
    struct addrinfo hints, *res = NULL;
-   OrbisNetDnsInfo dns;
-   OrbisNetInAddr addr;
-   OrbisNetId rid;
+   SceNetDnsInfo dns;
+   struct in_addr addr;
+   int32_t rid;
    int32_t rc;
    char ip[64];
 
@@ -334,8 +334,8 @@ static void probe_dns(void)
 static void probe_dns_fix(void)
 {
    static const char *host = "buildbot.libretro.com";
-   OrbisNetInAddr addr;
-   OrbisNetId rid;
+   struct in_addr addr;
+   int32_t rid;
    int32_t pool, rc;
    int one = 1;
    int fd;

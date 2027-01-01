@@ -3,9 +3,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include <orbis/libkernel.h>
-#include <orbis/VideoOut.h>
-#include <orbis/UserService.h>
+#include <sys/types.h>
+#include <sys/event.h>
+
+#include "orbis_sce.h"
 
 #include "ps4_video_out.h"
 #include "ps4_log.h"
@@ -31,7 +32,7 @@ struct ps4_video_out
    void             *mem;         /* the one mapping the buffers are carved out of */
    off_t             mem_off;     /* its direct-memory offset, which the release wants */
    size_t            mem_size;
-   OrbisKernelEqueue flip_queue;
+   int64_t           flip_queue;
    int64_t           flip_arg;    /* monotone; what GetFlipStatus is compared against */
    int32_t           handle;
    unsigned          width;
@@ -65,7 +66,7 @@ static void ps4_video_out_release_mem(ps4_video_out_t *vo)
 ps4_video_out_t *ps4_video_out_open(unsigned width, unsigned height, unsigned buffers)
 {
    ps4_video_out_t *vo;
-   OrbisVideoOutBufferAttribute attr;
+   SceVideoOutBufferAttribute attr;
    size_t   fb_bytes;
    off_t    dmem_off = 0;
    unsigned i;
@@ -227,13 +228,13 @@ bool ps4_video_out_flip(ps4_video_out_t *vo, bool wait)
        * frame is recoverable, a wedged run loop is not. */
       for (;;)
       {
-         OrbisVideoOutFlipStatus st;
-         OrbisKernelEvent        evt;
-         int                     out_count = 0;
-         OrbisKernelUseconds     timeout   = 100000;
+         struct kevent evt;
+         int64_t       status[8] = {0};   /* [3] is the argument of the last completed flip */
+         int           out_count = 0;
+         uint32_t      timeout   = 100000;
 
-         sceVideoOutGetFlipStatus(vo->handle, &st);
-         if (st.flipArg == vo->flip_arg)
+         sceVideoOutGetFlipStatus(vo->handle, status);
+         if (status[3] == vo->flip_arg)
             break;
 
          if (sceKernelWaitEqueue(vo->flip_queue, &evt, 1, &out_count, &timeout) != 0)

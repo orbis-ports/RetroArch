@@ -76,7 +76,7 @@
 #endif
 
 #if defined(ORBIS)
-#include <orbis/libkernel.h>
+#include <orbabi/libkernel.h>
 #endif
 
 #if defined(PS2)
